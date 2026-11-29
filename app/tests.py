@@ -104,3 +104,90 @@ class StockIntegrityRegressionTests(TestCase):
         self.assertFalse(st.inventory_changes_applied)
         self.assertEqual(tr.status, 'in_transit')
         self.assertEqual(self.stock(self.a), 100)
+
+
+class SaleStockUnitConversionTests(TestCase):
+    """Sales stock checks and committed stock must compare in BASE units."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser('s', 's@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.carton = UnitOfMeasure.objects.create(name='Carton', abbreviation='ctn')
+        self.p = Product.objects.create(name='Sugar')
+        ProductUnitPrice.objects.create(product=self.p, unit=self.piece, conversion_factor=1, price=100)
+        ProductUnitPrice.objects.create(product=self.p, unit=self.carton, conversion_factor=10, price=1000)
+        self.a = StoreLocation.objects.create(name='Alpha')
+        self.b = StoreLocation.objects.create(name='Beta')
+        Inventory.objects.create(product=self.p, store=self.a, quantity_in_stock=100)
+        InventoryBatch.objects.create(product=self.p, store=self.a, quantity=100,
+                                      remaining_quantity=100, unit_cost=50)
+        from app.models.finance import PaymentMethod
+        self.cash = PaymentMethod.objects.create(name='Cash')
+
+    def stock(self):
+        return Inventory.objects.get(product=self.p, store=self.a).quantity_in_stock
+
+    def sale_post(self, lines, total, existing=0):
+        data = {
+            # fully paid in cash so no customer is required
+            'store': self.a.pk, 'amount_paid': total, 'balance': 0, 'amount_received': total,
+            'change': 0, 'total_amount': total, 'payment_method': self.cash.pk,
+            'items-TOTAL_FORMS': len(lines), 'items-INITIAL_FORMS': existing,
+            'items-MIN_NUM_FORMS': 0, 'items-MAX_NUM_FORMS': 1000,
+        }
+        for i, line in enumerate(lines):
+            for k, v in line.items():
+                data[f'items-{i}-{k}'] = v
+        return data
+
+    def line(self, unit, qty, **extra):
+        return {'product': self.p.pk, 'unit': unit.pk, 'quantity': qty, 'sale_price': 1000, **extra}
+
+    # Item 8 ------------------------------------------------------------
+    def test_committed_stock_counts_base_units(self):
+        from app.views.sales_views import get_available_stock_for_product
+        st = StockTransfer.objects.create(from_store=self.a, to_store=self.b, status='in_transit')
+        StockTransferItem.objects.create(stock_transfer=st, product=self.p, quantity=3, units=self.carton)
+        # 3 cartons = 30 pieces reserved, not 3
+        self.assertEqual(get_available_stock_for_product(self.p.pk, self.a.pk), 70)
+
+    # Item 7 ------------------------------------------------------------
+    def test_record_sale_rejects_cartons_beyond_base_stock(self):
+        # 11 cartons = 110 pieces > 100 (old check compared 11 <= 100 and passed)
+        r = self.client.post(reverse('record_sale'), self.sale_post([self.line(self.carton, 11)], 11000))
+        self.assertEqual(r.status_code, 200)  # re-rendered with errors
+        self.assertFalse(Sales.objects.exists())
+        self.assertIn('Requested: 110', r.content.decode())
+        self.assertEqual(self.stock(), 100)
+
+    def test_record_sale_allows_cartons_within_base_stock(self):
+        r = self.client.post(reverse('record_sale'), self.sale_post([self.line(self.carton, 10)], 10000))
+        self.assertEqual(r.status_code, 302, [str(m) for m in r.context['messages']] if r.context else '')
+        self.assertEqual(self.stock(), 0)
+
+    def test_record_sale_sums_lines_of_same_product(self):
+        # 6 cartons + 50 pieces = 110 > 100; each line alone would fit
+        lines = [self.line(self.carton, 6), self.line(self.piece, 50, sale_price=100)]
+        r = self.client.post(reverse('record_sale'), self.sale_post(lines, 11000))
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(Sales.objects.exists())
+        self.assertEqual(self.stock(), 100)
+
+    def test_update_sale_adds_back_held_base_units(self):
+        sale = Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=5000, balance=5000)
+        item = SalesItem.objects.create(order=sale, product=self.p, unit=self.carton, quantity=5, sale_price=1000)
+        self.assertEqual(self.stock(), 50)
+        # 10 cartons = 100 pieces; 50 free + 50 already held by this sale = 100 -> allowed
+        data = self.sale_post([self.line(self.carton, 10, id=item.pk)], 10000, existing=1)
+        r = self.client.post(reverse('sales_update_view', args=[sale.pk]), data)
+        self.assertEqual(r.status_code, 302, [str(m) for m in r.context['messages']] if r.context else '')
+        item.refresh_from_db()
+        self.assertEqual(item.quantity, 10)
+        self.assertEqual(self.stock(), 0)
+
+    def test_update_sale_page_shows_existing_lines(self):
+        sale = Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=2000, balance=2000)
+        SalesItem.objects.create(order=sale, product=self.p, unit=self.carton, quantity=2, sale_price=1000)
+        r = self.client.get(reverse('sales_update_view', args=[sale.pk]))
+        self.assertEqual(r.context['formset'].total_form_count(), 1)

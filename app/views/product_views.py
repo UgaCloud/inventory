@@ -78,7 +78,7 @@ def manage_product_view(request):
         total_committed_stock = StockTransferItem.objects.filter(
             product=product,
             stock_transfer__status__in=['pending', 'in_transit']
-        ).aggregate(committed=Sum('quantity'))['committed'] or 0
+        ).aggregate(committed=Sum('base_quantity'))['committed'] or 0
         
         total_physical_stock = sum(inv.quantity_in_stock for inv in product.inventories.all())
         total_available_stock = total_physical_stock - total_committed_stock
@@ -149,7 +149,7 @@ def add_product_view(request):
         total_committed_stock = StockTransferItem.objects.filter(
             product=product,
             stock_transfer__status__in=['pending', 'in_transit']
-        ).aggregate(committed=Sum('quantity'))['committed'] or 0
+        ).aggregate(committed=Sum('base_quantity'))['committed'] or 0
         
         total_physical_stock = sum(inv.quantity_in_stock for inv in product.inventories.all())
         total_available_stock = max(0, total_physical_stock - total_committed_stock)
@@ -388,7 +388,7 @@ def product_details_view(request, _product_id):
             product=item,
             stock_transfer__from_store=inventory.store,
             stock_transfer__status__in=['pending', 'in_transit']
-        ).aggregate(committed=Sum('quantity'))['committed'] or 0
+        ).aggregate(committed=Sum('base_quantity'))['committed'] or 0
         
         
         # available_stock = inventory.quantity_in_stock
@@ -1099,7 +1099,7 @@ def products_api(request):
                     product=product,
                     stock_transfer__from_store_id=store_id,
                     stock_transfer__status__in=['pending', 'in_transit']
-                ).aggregate(committed=Sum('quantity'))['committed'] or 0
+                ).aggregate(committed=Sum('base_quantity'))['committed'] or 0
                 
                 available_stock = max(0, inventory.quantity_in_stock - committed_stock)
                 
@@ -1211,7 +1211,7 @@ def product_stock_api(request, product_id):
                 product=product,
                 stock_transfer__from_store_id=store_id,
                 stock_transfer__status__in=['pending', 'in_transit']
-            ).aggregate(committed=Sum('quantity'))['committed'] or 0
+            ).aggregate(committed=Sum('base_quantity'))['committed'] or 0
             
             available_stock = max(0, inventory.quantity_in_stock - committed_stock)
             
@@ -1257,7 +1257,7 @@ def product_stock_api(request, product_id):
                 product=product,
                 stock_transfer__from_store=inventory.store,
                 stock_transfer__status__in=['pending', 'in_transit']
-            ).aggregate(committed=Sum('quantity'))['committed'] or 0
+            ).aggregate(committed=Sum('base_quantity'))['committed'] or 0
             
             available_stock = max(0, inventory.quantity_in_stock - committed_stock)
             
