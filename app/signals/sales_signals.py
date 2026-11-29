@@ -132,21 +132,50 @@ def store_old_quantity_sales(sender, instance, **kwargs):
 
 @receiver(post_delete, sender=SalesItem)
 def update_inventory_on_sale_delete(sender, instance, **kwargs):
+    # Stock for cancelled sales/items was already returned by
+    # return_stock_to_inventory(); returning it again would double-count.
+    if instance.is_cancelled or instance.order.is_cancelled:
+        return
+
+    returned_qty = instance.base_quantity  # BASE UNITS, not the UI quantity
+    if not returned_qty and instance.quantity:
+        # Legacy rows saved before base_quantity existed
+        unit_price = ProductUnitPrice.objects.filter(product=instance.product, unit=instance.unit).first()
+        returned_qty = int(instance.quantity * (unit_price.conversion_factor if unit_price else 1))
+    if not returned_qty:
+        return
+
     with transaction.atomic():
-        inventory = Inventory.objects.filter(
+        inventory = Inventory.objects.select_for_update().filter(
             product=instance.product,
             store=instance.order.store
         ).first()
-        
+
         if inventory:
-            inventory.quantity_in_stock += instance.quantity
+            inventory.quantity_in_stock += returned_qty
             inventory.save()
-            
+
+            # Keep batches in step with inventory so transfers can still
+            # draw on this stock (apply_inventory_changes uses batches).
+            latest_batch = InventoryBatch.objects.filter(
+                product=instance.product,
+                store=instance.order.store
+            ).exclude(unit_cost=0).order_by('-received_date').first()
+            InventoryBatch.objects.create(
+                product=instance.product,
+                store=instance.order.store,
+                quantity=returned_qty,
+                remaining_quantity=returned_qty,
+                unit_cost=latest_batch.unit_cost if latest_batch else 0,
+                expiry_date=None,
+                purchase_order_item=None
+            )
+
             StockMovement.objects.create(
                 product=instance.product,
                 store=instance.order.store,
                 transaction_type='IN',
-                quantity=instance.quantity,
+                quantity=returned_qty,
                 transaction_id=instance.order.id,
                 note='Sale (delete)',
                 units_in_stock=inventory.quantity_in_stock,

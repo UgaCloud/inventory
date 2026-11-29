@@ -405,11 +405,21 @@ def sales_update_view(request, pk):
 @login_required
 def sales_delete_view(request, pk):
     sale = get_object_or_404(Sales, pk=pk)
-   
+
+    # Only allow deletion via POST so links/prefetches can't delete sales.
+    if request.method != 'POST':
+        return redirect('sales_detail', pk=pk)
+
+    # Cancelled sales are kept for audit; their stock was already returned.
+    if sale.is_cancelled:
+        messages.error(request, f"Sale #{sale.receipt_no} is cancelled and cannot be deleted.")
+        return redirect('sales_detail', pk=pk)
+
     receipt_no = sale.receipt_no
-    sale.delete()
+    with transaction.atomic():
+        sale.delete()  # SalesItem post_delete signal returns stock (base units)
     messages.success(request, f'Sale #{receipt_no} deleted successfully.')
-        
+
     return redirect('sales_list')
 
 @login_required

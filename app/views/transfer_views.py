@@ -206,62 +206,63 @@ def approved_transfer_requests_api(request):
 @require_http_methods(["POST"])
 def update_transfer_status(request, transfer_id):
     try:
-        transfer = get_object_or_404(StockTransfer, id=transfer_id)
-        
         if request.content_type == 'application/json':
             data = json.loads(request.body)
         else:
             data = request.POST
-        
+
         new_status = data.get('status')
         comments = data.get('comments', '')
-        
+
         valid_transitions = {
             'pending': ['in_transit', 'cancelled'],
             'in_transit': ['completed', 'cancelled'],
             'completed': [],
             'cancelled': [],
         }
-        
-        if new_status not in valid_transitions.get(transfer.status, []):
-            return JsonResponse({
-                'success': False,
-                'error': f'Invalid status transition from {transfer.status} to {new_status}'
-            }, status=400)
-        
-        old_status = transfer.status
-        transfer.status = new_status
-        
-        now = timezone.now()
-        user_name = request.user.get_full_name() or request.user.username
-        if new_status == 'in_transit':
-            transfer.started_date = now
-            transfer.started_by = user_name
-        elif new_status == 'completed':
-            transfer.completion_date = now
-            transfer.completed_by = user_name
-        elif new_status == 'cancelled':
-            transfer.cancellation_date = now
-            transfer.cancelled_by = user_name
-            transfer.cancellation_reason = data.get('cancellation_reason', comments)
-        
-        transfer.save()
 
-        # ── Sync the linked TransferRequest status ──────────────────────
-        if transfer.transfer_request:
-            tr = transfer.transfer_request
-            tr.status = new_status  # mirror exactly: in_transit, completed, cancelled
+        # Status change, request sync and inventory movement must succeed or
+        # fail together; otherwise a transfer can end up "completed" with no
+        # stock moved and no way to retry.
+        with transaction.atomic():
+            transfer = get_object_or_404(
+                StockTransfer.objects.select_for_update(), id=transfer_id
+            )
+
+            if new_status not in valid_transitions.get(transfer.status, []):
+                return JsonResponse({
+                    'success': False,
+                    'error': f'Invalid status transition from {transfer.status} to {new_status}'
+                }, status=400)
+
+            now = timezone.now()
+            user_name = request.user.get_full_name() or request.user.username
+
+            # Move stock first: if it raises, nothing below is saved.
+            if new_status == 'completed' and not transfer.inventory_changes_applied:
+                transfer.apply_inventory_changes()
+
+            transfer.status = new_status
             update_fields = ['status']
             if new_status == 'completed':
-                tr.fulfilled_date = now
-                update_fields.append('fulfilled_date')
-            tr.save(update_fields=update_fields)
+                transfer.completed_by = user_name
+                update_fields.append('completed_by')
+            elif new_status == 'cancelled':
+                reason = data.get('cancellation_reason', comments)
+                if reason:
+                    transfer.note = f"{transfer.note or ''}\n\nCancelled by {user_name}: {reason}".strip()
+                    update_fields.append('note')
+            transfer.save(update_fields=update_fields)
 
-        if new_status == 'completed' and old_status != 'completed':
-            with transaction.atomic():
-                transfer.refresh_from_db()
-                if transfer.status == 'completed':
-                    transfer.apply_inventory_changes()
+            # ── Sync the linked TransferRequest status ──────────────────
+            if transfer.transfer_request:
+                tr = transfer.transfer_request
+                tr.status = new_status  # mirror exactly: in_transit, completed, cancelled
+                tr_fields = ['status']
+                if new_status == 'completed':
+                    tr.fulfilled_date = now
+                    tr_fields.append('fulfilled_date')
+                tr.save(update_fields=tr_fields)
 
         return JsonResponse({
             'success': True,
@@ -270,6 +271,12 @@ def update_transfer_status(request, transfer_id):
             'transfer_request_id': transfer.transfer_request_id,
         })
 
+    except ValidationError as e:
+        # e.g. insufficient batch stock – transaction rolled back, status unchanged
+        return JsonResponse({
+            'success': False,
+            'error': ' '.join(e.messages)
+        }, status=400)
     except Exception as e:
         return JsonResponse({
             'success': False,
