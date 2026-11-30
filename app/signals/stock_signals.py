@@ -4,6 +4,7 @@ from django.db import transaction
 from app.models.products import Inventory, ProductUnitPrice
 from app.models.transactions import PurchaseOrderItem, StockMovement, InventoryBatch
 from datetime import date
+from decimal import Decimal
 
 @receiver(post_save, sender=PurchaseOrderItem)
 def update_inventory_on_purchase(sender, instance, created, **kwargs):
@@ -13,7 +14,10 @@ def update_inventory_on_purchase(sender, instance, created, **kwargs):
         conversion_factor = unit_price.conversion_factor if unit_price else 1.0
         
         quantity_base = instance.quantity * conversion_factor
-        
+        # unit_cost is per chosen unit (e.g. per Carton); batches hold base
+        # units, so they must be valued per base unit.
+        base_unit_cost = (Decimal(instance.unit_cost) / Decimal(str(conversion_factor or 1))).quantize(Decimal('0.01'))
+
         if created:
             inventory, _ = Inventory.objects.get_or_create(
                 product=instance.product,
@@ -28,7 +32,7 @@ def update_inventory_on_purchase(sender, instance, created, **kwargs):
                 product=instance.product,
                 store=instance.order.store,
                 quantity=quantity_base,
-                unit_cost=instance.unit_cost,
+                unit_cost=base_unit_cost,  # per BASE unit
                 remaining_quantity=quantity_base,
                 purchase_order_item=instance,
                 expiry_date=instance.expiry_date  # Pass expiry from PurchaseOrderItem
@@ -65,7 +69,7 @@ def update_inventory_on_purchase(sender, instance, created, **kwargs):
                         product=instance.product,
                         store=instance.order.store,
                         quantity=diff_base,
-                        unit_cost=instance.unit_cost,
+                        unit_cost=base_unit_cost,  # per BASE unit
                         remaining_quantity=diff_base,
                         purchase_order_item=instance,
                         expiry_date=instance.expiry_date  # Pass expiry from PurchaseOrderItem

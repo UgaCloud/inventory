@@ -6,8 +6,11 @@ from django.urls import reverse
 
 from app.models.products import Product, UnitOfMeasure, ProductUnitPrice, StoreLocation, Inventory
 from app.models.transactions import (
-    InventoryBatch, Sales, SalesItem, StockTransfer, StockTransferItem, TransferRequest,
+    InventoryBatch, PurchaseOrder, PurchaseOrderItem, Sales, SalesItem, StockTransfer,
+    StockTransferItem, TransferRequest,
 )
+from app.models.suppliers import Supplier
+from decimal import Decimal
 
 
 class StockIntegrityRegressionTests(TestCase):
@@ -282,3 +285,65 @@ class TransferRequestFlowTests(TestCase):
         TransferRequestItem.objects.create(transfer_request=tr, product=self.p, quantity=3, units=self.carton)
         st = tr.approve(self.user)
         self.assertEqual(st.items.get().base_quantity, 30)
+
+
+class PurchaseCostUnitTests(TestCase):
+    """Item 9: purchase unit_cost is per CHOSEN unit; batches are valued per base unit."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser('p', 'p@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.carton = UnitOfMeasure.objects.create(name='Carton', abbreviation='ctn')
+        self.dozen = UnitOfMeasure.objects.create(name='Dozen', abbreviation='dz')
+        self.p = Product.objects.create(name='Soap')
+        ProductUnitPrice.objects.create(product=self.p, unit=self.piece, conversion_factor=1, price=100)
+        ProductUnitPrice.objects.create(product=self.p, unit=self.carton, conversion_factor=10, price=1000)
+        ProductUnitPrice.objects.create(product=self.p, unit=self.dozen, conversion_factor=12, price=1200)
+        self.store = StoreLocation.objects.create(name='Main')
+        self.supplier = Supplier.objects.create(name='Acme')
+        self.order = PurchaseOrder.objects.create(supplier=self.supplier, store=self.store,
+                                                  status='PENDING', recorded_by='p')
+
+    def add(self, unit, qty, cost):
+        return PurchaseOrderItem.objects.create(order=self.order, product=self.p, unit=unit,
+                                                quantity=qty, unit_cost=cost)
+
+    def test_carton_purchase_batch_valued_per_piece(self):
+        item = self.add(self.carton, 2, 1000)
+        batch = InventoryBatch.objects.get(purchase_order_item=item)
+        self.assertEqual(batch.quantity, 20)
+        self.assertEqual(batch.unit_cost, Decimal('100.00'))  # was 1000 (10x)
+        self.assertEqual(item.cost, 2000)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.total_cost, 2000)  # was 20000
+
+    def test_fractional_base_cost_is_kept(self):
+        item = self.add(self.dozen, 1, 1000)
+        batch = InventoryBatch.objects.get(purchase_order_item=item)
+        batch.refresh_from_db()
+        self.assertEqual(batch.unit_cost, Decimal('83.33'))
+
+    def test_piece_purchase_unchanged(self):
+        item = self.add(self.piece, 5, 100)
+        self.assertEqual(InventoryBatch.objects.get(purchase_order_item=item).unit_cost, 100)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.total_cost, 500)
+
+    def test_edit_total_includes_unchanged_lines(self):
+        a = self.add(self.carton, 2, 1000)   # 2000, left unchanged
+        b = self.add(self.piece, 5, 100)     # 500 -> 6 x 100 = 600
+        data = {
+            'supplier': self.supplier.pk, 'store': self.store.pk, 'status': 'PENDING',
+            'total_cost': '0', 'note': '',
+            'items-TOTAL_FORMS': '2', 'items-INITIAL_FORMS': '2',
+            'items-MIN_NUM_FORMS': '0', 'items-MAX_NUM_FORMS': '1000',
+        }
+        for i, (it, qty) in enumerate(((a, 2), (b, 6))):
+            data.update({f'items-{i}-id': it.pk, f'items-{i}-product': self.p.pk,
+                         f'items-{i}-unit': it.unit.pk, f'items-{i}-quantity': qty,
+                         f'items-{i}-unit_cost': int(it.unit_cost), f'items-{i}-expiry_date': ''})
+        r = self.client.post(reverse('edit_purchase_order', args=[self.order.pk]), data)
+        self.assertEqual(r.status_code, 302)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.total_cost, 2600)  # was 600: unchanged line dropped

@@ -900,23 +900,18 @@ def create_purchase_order(request):
                     order.total_cost = 0.00
                     order.save()
                     
-                    # Calculate total from items
-                    total_cost = 0
-                    
                     # Save formset items
                     instances = formset.save(commit=False)
                     for instance in instances:
                         instance.order = order
                         instance.save()
-                        total_cost += instance.quantity * instance.unit_cost
-                    
-                    # Update order total cost
-                    order.total_cost = total_cost
-                    order.save(update_fields=['total_cost'])
                     
                     # Delete any marked items
                     for obj in formset.deleted_objects:
                         obj.delete()
+                    
+                    # Total = sum of quantity x cost per chosen unit over ALL lines
+                    order.update_total_cost()
                     
                     messages.success(request, f'Purchase order #{order.id} created successfully.')
                     return redirect('purchase_order_item_list', order_id=order.id)
@@ -1066,23 +1061,19 @@ def edit_purchase_order(request, order_id):
                     order = form.save(commit=False)
                     order.save()  # Save without update_fields
                     
-                    # Calculate total from items
-                    total_cost = 0
-                    
                     # Save formset items
                     instances = formset.save(commit=False)
                     for instance in instances:
                         instance.order = order
                         instance.save()
-                        total_cost += instance.quantity * instance.unit_cost
                     
                     # Handle deleted items
                     for obj in formset.deleted_objects:
                         obj.delete()
                     
-                    # Update order total cost and save the entire model
-                    order.total_cost = total_cost
-                    order.save()  # Save without update_fields
+                    # formset.save() only returns changed lines, so total
+                    # over ALL of the order's lines
+                    order.update_total_cost()
                     
                     messages.success(request, f'Purchase order #{order.id} updated successfully.')
                     return redirect('purchase_order_item_list', order_id=order.id)

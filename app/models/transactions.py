@@ -33,7 +33,7 @@ class PurchaseOrder(models.Model):
 
     def update_total_cost(self):
         """Calculate total cost using BASE UNITS"""
-        self.total_cost = sum(item.base_quantity * item.unit_cost for item in self.items.all())  # FIXED: base_quantity
+        self.total_cost = sum(item.cost for item in self.items.all())
         self.save(update_fields=["total_cost"])
 
 
@@ -69,10 +69,24 @@ class PurchaseOrderItem(models.Model):
         
         super().save(*args, **kwargs)
     
+    # unit_cost is the price of ONE of the units chosen on the line (e.g. per
+    # Carton), exactly as typed on the purchase order form.
+    @property
+    def conversion_factor(self):
+        """Base units in one of this line's units (Carton = 10 -> 10)."""
+        from app.models.products import ProductUnitPrice
+        upp = ProductUnitPrice.objects.filter(product=self.product, unit=self.unit).only('conversion_factor').first()
+        return Decimal(str(upp.conversion_factor)) if upp and upp.conversion_factor else Decimal('1')
+
+    @property
+    def base_unit_cost(self):
+        """Cost of one BASE unit, used for InventoryBatch valuation."""
+        return (Decimal(self.unit_cost) / self.conversion_factor).quantize(Decimal('0.01'))
+
     @property
     def cost(self):
-        """Cost calculation using BASE UNITS"""
-        return self.base_quantity * self.unit_cost  # FIXED: base_quantity
+        """Line total: quantity in the chosen unit x cost per chosen unit."""
+        return self.quantity * self.unit_cost
 
     def __str__(self):
         return f"POI-{self.id}: {self.product.name} x {self.base_quantity} base units ({self.quantity} {self.unit})"
@@ -82,7 +96,7 @@ class InventoryBatch(models.Model):
     product = models.ForeignKey("app.Product", on_delete=models.CASCADE, related_name="batches")
     store = models.ForeignKey("app.StoreLocation", on_delete=models.CASCADE)
     quantity = models.PositiveIntegerField()  # TOTAL quantity in BASE UNITS
-    unit_cost = models.DecimalField(max_digits=10, decimal_places=0)
+    unit_cost = models.DecimalField(max_digits=12, decimal_places=2)  # per BASE unit
     received_date = models.DateTimeField(auto_now_add=True)
     expiry_date = models.DateField(null=True, blank=True)
     remaining_quantity = models.PositiveIntegerField()  # Remaining in BASE UNITS
