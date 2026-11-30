@@ -259,7 +259,7 @@ class Sales(models.Model):
         """Cancel the sale and return stock"""
         from django.db import transaction
         from django.utils import timezone
-        from app.views.salehelp import return_stock_to_inventory
+        from app.views.salehelp import return_stock_to_inventory, reverse_sale_finance
         
         if self.is_cancelled:
             return False, "Sale is already cancelled"
@@ -277,6 +277,9 @@ class Sales(models.Model):
                 
                 # Return stock to inventory (must use base_quantity in return_stock_to_inventory)
                 return_stock_to_inventory(self)
+
+                # Void the sale's ledger and cash-flow effect
+                reverse_sale_finance(self)
                 
                 return True, "Sale cancelled successfully"
                 

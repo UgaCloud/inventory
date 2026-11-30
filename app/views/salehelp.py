@@ -174,12 +174,16 @@ def move_sale_stock_to_store(sale, old_store_id, new_store):
         _deduct_sold_stock(item.product, new_store, qty, sale, 'Sale (store changed)')
 
 
-def sync_sale_finance(sale, old_customer_id=None):
+def sync_sale_finance(sale, old_customer_id=None, create_missing=True):
     """
     Bring the records created alongside a sale in line with the sale as it
     is now (after an edit): the customer's Payment, the CustomerLedger SALE
     debit and PAYMENT credit, and the CashFlow SALE entry. Previously these
     were only written when the sale was created, so edits made them drift.
+
+    create_missing=False only updates rows that already exist (used when
+    correcting historical data, where payments may have been recorded in
+    some other way).
     """
     from app.models.customers import Customer, CustomerLedger, Payment
     from app.models.finance import CashFlow
@@ -211,7 +215,7 @@ def sync_sale_finance(sale, old_customer_id=None):
             if entry.debit != sale.total_amount:
                 entry.debit = sale.total_amount
                 entry.save(update_fields=['debit'])
-        else:
+        elif create_missing:
             CustomerLedger.objects.create(customer_id=sale.customer_id, transaction_type='SALE',
                                           description=sale_desc, debit=sale.total_amount, credit=0,
                                           note=sale.note or '')
@@ -231,7 +235,7 @@ def sync_sale_finance(sale, old_customer_id=None):
                     CustomerLedger.objects.create(customer_id=sale.customer_id, transaction_type='PAYMENT',
                                                   description=pay_desc, debit=0, credit=sale.amount_paid,
                                                   note=payment.note or '')
-            else:
+            elif create_missing:
                 # post_save signal creates the PAYMENT ledger credit
                 Payment.objects.create(customer_id=sale.customer_id, amount=sale.amount_paid,
                                        payment_method_id=sale.payment_method_id, reference=receipt,
@@ -246,3 +250,45 @@ def sync_sale_finance(sale, old_customer_id=None):
 
     for customer in Customer.objects.filter(pk__in=affected):
         update_customer_balance(customer)
+
+
+def reverse_sale_finance(sale):
+    """
+    A sale was cancelled: void its money effect with reversing entries
+    (history is kept, nothing is deleted). Safe to call more than once.
+
+    - CustomerLedger: ADJUSTMENT credit of the sale total (the customer no
+      longer owes it) and, if anything was paid, a REFUND debit of the
+      amount paid (it is treated as refunded). Net effect on the customer
+      balance: 0.
+    - CashFlow: a negative SALE entry of the sale total, dated today.
+    """
+    from app.models.customers import Customer, CustomerLedger
+    from app.models.finance import CashFlow
+    from app.signals.customers_signals import update_customer_balance
+
+    receipt = sale.receipt_no
+    if sale.customer_id:
+        cancel_desc = f'Sale cancelled (Receipt: {receipt})'
+        refund_desc = f'Refund for cancelled sale (Receipt: {receipt})'
+        ledger = CustomerLedger.objects.filter(customer_id=sale.customer_id)
+        sale_debit = ledger.filter(transaction_type='SALE', description=f'Sale (Receipt: {receipt})').first()
+        paid_credit = ledger.filter(transaction_type='PAYMENT', description=f'Payment received (Ref: {receipt})').first()
+        if sale_debit and not ledger.filter(description=cancel_desc).exists():
+            CustomerLedger.objects.create(customer_id=sale.customer_id, transaction_type='ADJUSTMENT',
+                                          description=cancel_desc, debit=0, credit=sale_debit.debit,
+                                          note=sale.cancellation_reason or '')
+        if paid_credit and paid_credit.credit and not ledger.filter(description=refund_desc).exists():
+            CustomerLedger.objects.create(customer_id=sale.customer_id, transaction_type='REFUND',
+                                          description=refund_desc, debit=paid_credit.credit, credit=0,
+                                          note=sale.cancellation_reason or '')
+        customer = Customer.objects.filter(pk=sale.customer_id).first()
+        if customer:
+            update_customer_balance(customer)
+
+    cancel_ref = f'{receipt}-CANCEL'
+    original = CashFlow.objects.filter(reference=receipt, transaction_type='SALE').first()
+    if original and original.amount and not CashFlow.objects.filter(reference=cancel_ref).exists():
+        CashFlow.objects.create(store=original.store, amount=-original.amount, transaction_type='SALE',
+                                reference=cancel_ref, user=str(sale.cancelled_by or sale.recorded_by),
+                                note=f'Cancelled sale {receipt}', payment_method=original.payment_method)

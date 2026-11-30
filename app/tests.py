@@ -331,6 +331,72 @@ class SaleMoneyTests(TestCase):
         self.assertEqual(jane.balance, 2000)   # owes the full sale
 
 
+class SaleFinanceCorrectionTests(TestCase):
+    """Cancelling voids the sale's ledger/cash flow; fix_sale_finances repairs old data."""
+
+    setUp = SaleStockUnitConversionTests.setUp
+    sale_post = SaleStockUnitConversionTests.sale_post
+    line = SaleStockUnitConversionTests.line
+    customer = SaleMoneyTests.customer
+    record = SaleMoneyTests.record
+
+    def test_cancel_reverses_ledger_and_cash_flow(self):
+        from app.models.customers import CustomerLedger
+        from app.models.finance import CashFlow
+        jane = self.customer()
+        sale = self.record([self.line(self.carton, 2)], total=2000, paid=500, customer=jane)
+        jane.refresh_from_db()
+        self.assertEqual(jane.balance, 1500)
+        ok, msg = sale.cancel_sale(self.user, 'wrong item')
+        self.assertTrue(ok, msg)
+        jane.refresh_from_db()
+        self.assertEqual(jane.balance, 0)                                  # was 1500
+        net = sum(c.amount for c in CashFlow.objects.filter(reference__startswith=sale.receipt_no))
+        self.assertEqual(net, 0)                                           # was 2000
+        # history kept: original rows + reversals
+        self.assertEqual(CustomerLedger.objects.filter(customer=jane).count(), 4)
+        # a second call adds nothing
+        from app.views.salehelp import reverse_sale_finance
+        reverse_sale_finance(Sales.objects.get(pk=sale.pk))
+        self.assertEqual(CustomerLedger.objects.filter(customer=jane).count(), 4)
+
+    def run_fix(self, *args):
+        from io import StringIO
+        from django.core.management import call_command
+        out = StringIO()
+        call_command('fix_sale_finances', *args, stdout=out)
+        return out.getvalue()
+
+    def test_fix_recomputes_legacy_sales(self):
+        from app.models.customers import Payment
+        # legacy: total 0, fully settled; lines worth 2000
+        legacy = Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=0,
+                                      amount_paid=0, balance=0)
+        SalesItem.objects.create(order=legacy, product=self.p, unit=self.carton, quantity=2, sale_price=1000)
+        Sales.objects.filter(pk=legacy.pk).update(total_amount=0, balance=0, status='Fulfilled')
+        # paid edited to 1000 but Payment left at 400 (the old edit bug)
+        jane = self.customer()
+        edited = self.record([self.line(self.piece, 10, sale_price=100)], total=1000, paid=400, customer=jane)
+        Sales.objects.filter(pk=edited.pk).update(amount_paid=1000, balance=0, status='FULFILLED')
+        # no lines: left alone
+        empty = Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=0, amount_paid=500, balance=0)
+
+        out = self.run_fix('--dry-run')
+        self.assertIn('Dry run', out)
+        legacy.refresh_from_db()
+        self.assertEqual(legacy.total_amount, 0)                # dry run saved nothing
+
+        self.run_fix()
+        legacy.refresh_from_db(); edited.refresh_from_db(); empty.refresh_from_db(); jane.refresh_from_db()
+        self.assertEqual((legacy.total_amount, legacy.amount_paid, legacy.balance, legacy.status),
+                         (2000, 2000, 0, 'FULFILLED'))          # stays settled, not a new debt
+        self.assertEqual(Payment.objects.get(reference=edited.receipt_no).amount, 1000)
+        self.assertEqual(jane.balance, 0)
+        self.assertEqual((empty.total_amount, empty.amount_paid), (0, 500))
+
+        self.assertIn('Changed 0 sale', self.run_fix())         # second run: no-op
+
+
 class TransferRequestFlowTests(TestCase):
     """Request status after a transfer is created, and bulk creation."""
 
