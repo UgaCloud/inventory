@@ -3,6 +3,39 @@ from app.models.products import *
 from django.db import transaction
 
 
+def sold_base_quantity(item):
+    """Base units a sale line took out of stock (falls back for legacy rows)."""
+    qty = item.base_quantity
+    if not qty and item.quantity:
+        # Legacy rows saved before base_quantity existed
+        unit_price = ProductUnitPrice.objects.filter(product=item.product, unit=item.unit).first()
+        qty = int(item.quantity * (unit_price.conversion_factor if unit_price else 1))
+    return qty or 0
+
+
+def create_return_batch(product, store, quantity):
+    """
+    Put sold stock back into the batch layer at a real cost.
+
+    Sales don't record which batches they consumed, so the returned units
+    are valued at the product's latest non-zero batch cost in that store
+    (never 0, which would understate stock value). Shared by sale cancel
+    and sale delete so both value returns the same way.
+    """
+    latest_batch = InventoryBatch.objects.filter(
+        product=product, store=store
+    ).exclude(unit_cost=0).order_by('-received_date').first()
+    return InventoryBatch.objects.create(
+        product=product,
+        store=store,
+        quantity=quantity,
+        remaining_quantity=quantity,
+        unit_cost=latest_batch.unit_cost if latest_batch else 0,
+        expiry_date=None,
+        purchase_order_item=None,
+    )
+
+
 def return_stock_to_inventory(sale):
     """
     Return stock to inventory after sale cancellation (Simplified)
@@ -10,14 +43,18 @@ def return_stock_to_inventory(sale):
     try:
         with transaction.atomic():
             for item in sale.items.all():
+                if item.is_cancelled:
+                    continue  # this line's stock was already returned
+                returned_qty = sold_base_quantity(item)
+
                 # Get with lock
-                inventory = Inventory.objects.select_for_update().get(
+                inventory, _ = Inventory.objects.select_for_update().get_or_create(
                     product=item.product,
                     store=sale.store
                 )
                 
                 # Simple arithmetic - no F() expressions
-                new_quantity = inventory.quantity_in_stock + item.base_quantity
+                new_quantity = inventory.quantity_in_stock + returned_qty
                 inventory.quantity_in_stock = new_quantity
                 inventory.save()
                 
@@ -26,23 +63,16 @@ def return_stock_to_inventory(sale):
                     product=item.product,
                     store=sale.store,
                     transaction_type='CANCELLATION',
-                    quantity=item.base_quantity,
+                    quantity=returned_qty,
                     transaction_id=sale.id,
                     note=f"Cancelled sale {sale.receipt_no}",
                     units_in_stock=new_quantity,
                     user=str(sale.cancelled_by or sale.recorded_by)
                 )
                 
-                # Simple batch return
-                InventoryBatch.objects.create(
-                    product=item.product,
-                    store=sale.store,
-                    quantity=item.base_quantity,
-                    remaining_quantity=item.base_quantity,
-                    unit_cost=0,  # Unknown cost for returns
-                    expiry_date=None,
-                    purchase_order_item=None
-                )
+                # Return to the batch layer at a real cost (was unit_cost=0)
+                if returned_qty:
+                    create_return_batch(item.product, sale.store, returned_qty)
                 
                 item.is_cancelled = True
                 item.save()

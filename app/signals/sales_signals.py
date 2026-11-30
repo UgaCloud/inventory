@@ -137,11 +137,9 @@ def update_inventory_on_sale_delete(sender, instance, **kwargs):
     if instance.is_cancelled or instance.order.is_cancelled:
         return
 
-    returned_qty = instance.base_quantity  # BASE UNITS, not the UI quantity
-    if not returned_qty and instance.quantity:
-        # Legacy rows saved before base_quantity existed
-        unit_price = ProductUnitPrice.objects.filter(product=instance.product, unit=instance.unit).first()
-        returned_qty = int(instance.quantity * (unit_price.conversion_factor if unit_price else 1))
+    from app.views.salehelp import create_return_batch, sold_base_quantity
+
+    returned_qty = sold_base_quantity(instance)  # BASE UNITS, not the UI quantity
     if not returned_qty:
         return
 
@@ -157,19 +155,7 @@ def update_inventory_on_sale_delete(sender, instance, **kwargs):
 
             # Keep batches in step with inventory so transfers can still
             # draw on this stock (apply_inventory_changes uses batches).
-            latest_batch = InventoryBatch.objects.filter(
-                product=instance.product,
-                store=instance.order.store
-            ).exclude(unit_cost=0).order_by('-received_date').first()
-            InventoryBatch.objects.create(
-                product=instance.product,
-                store=instance.order.store,
-                quantity=returned_qty,
-                remaining_quantity=returned_qty,
-                unit_cost=latest_batch.unit_cost if latest_batch else 0,
-                expiry_date=None,
-                purchase_order_item=None
-            )
+            create_return_batch(instance.product, instance.order.store, returned_qty)
 
             StockMovement.objects.create(
                 product=instance.product,

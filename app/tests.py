@@ -63,6 +63,30 @@ class StockIntegrityRegressionTests(TestCase):
         self.assertTrue(Sales.objects.filter(pk=sale.pk).exists())
         self.assertEqual(self.stock(self.a), 80)
 
+    # Item 10 -----------------------------------------------------------
+    def stock_value(self, store):
+        return sum(b.remaining_quantity * b.unit_cost
+                   for b in InventoryBatch.objects.filter(product=self.p, store=store))
+
+    def test_cancelled_sale_returns_stock_at_batch_cost(self):
+        self.assertEqual(self.stock_value(self.a), 5000)   # 100 pcs @ 50
+        sale = self.make_sale()                             # 2 ctn = 20 pcs
+        self.assertEqual(self.stock_value(self.a), 4000)
+        ok, msg = sale.cancel_sale(self.user, 'test')
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.stock(self.a), 100)
+        returned = InventoryBatch.objects.filter(product=self.p, store=self.a).latest('id')
+        self.assertEqual(returned.remaining_quantity, 20)
+        self.assertEqual(returned.unit_cost, 50)             # was 0
+        self.assertEqual(self.stock_value(self.a), 5000)     # was 4000
+
+    def test_cancelling_twice_does_not_return_stock_twice(self):
+        sale = self.make_sale()
+        sale.cancel_sale(self.user, 'test')
+        ok, _ = Sales.objects.get(pk=sale.pk).cancel_sale(self.user, 'again')
+        self.assertFalse(ok)
+        self.assertEqual(self.stock(self.a), 100)
+
     def test_cancelled_sale_not_double_returned(self):
         sale = self.make_sale()
         ok, msg = sale.cancel_sale(self.user, 'test')
