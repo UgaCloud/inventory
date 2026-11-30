@@ -303,6 +303,16 @@ def sales_update_view(request, pk):
                     
                     # Set recorded_by to current user (or keep original if not changing)
                     sale.recorded_by = request.user
+
+                    # Store changed: move what every existing line holds from
+                    # the old store to the new one BEFORE saving lines. The
+                    # formset only re-saves edited lines, so unchanged lines
+                    # would otherwise stay deducted from the old store. Edits
+                    # and deletes below then adjust against the new store.
+                    old_store_id = Sales.objects.filter(pk=sale.pk).values_list('store_id', flat=True).first()
+                    if old_store_id and old_store_id != sale.store_id:
+                        move_sale_stock_to_store(sale, old_store_id, sale.store)
+
                     sale.save()  # Status will be updated here
                     
                     # Save sale items

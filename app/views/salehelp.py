@@ -145,3 +145,19 @@ def return_stock_to_batches(product, store, quantity_returned, sale):
 
 
 
+
+
+def move_sale_stock_to_store(sale, old_store_id, new_store):
+    """
+    A sale's store was changed: return each live line's stock (as stored in
+    the DB, before the edit) to the old store and take it from the new one.
+    """
+    from app.signals.sales_signals import _deduct_sold_stock, _return_sold_stock
+
+    old_store = StoreLocation.objects.get(pk=old_store_id)
+    for item in SalesItem.objects.filter(order_id=sale.pk, is_cancelled=False).select_related('product', 'unit'):
+        qty = sold_base_quantity(item)
+        if not qty:
+            continue
+        _return_sold_stock(item.product, old_store, qty, sale, 'Sale (store changed, return)')
+        _deduct_sold_stock(item.product, new_store, qty, sale, 'Sale (store changed)')

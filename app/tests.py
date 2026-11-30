@@ -219,6 +219,50 @@ class SaleStockUnitConversionTests(TestCase):
         r = self.client.get(reverse('sales_update_view', args=[sale.pk]))
         self.assertEqual(r.context['formset'].total_form_count(), 1)
 
+    # Item 11 -----------------------------------------------------------
+    def stock_in(self, product, store):
+        inv = Inventory.objects.filter(product=product, store=store).first()
+        return inv.quantity_in_stock if inv else 0
+
+    def test_changing_line_unit_adjusts_base_stock(self):
+        sale = Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=2000, balance=2000)
+        item = SalesItem.objects.create(order=sale, product=self.p, unit=self.carton, quantity=2, sale_price=1000)
+        self.assertEqual(self.stock(), 80)
+        item.unit = self.piece          # 2 ctn -> 2 pc: typed qty unchanged
+        item.save()
+        self.assertEqual(self.stock(), 98)  # was 80: 18 pcs never returned
+
+    def test_changing_line_product_restores_old_product(self):
+        salt = Product.objects.create(name='Salt')
+        ProductUnitPrice.objects.create(product=salt, unit=self.piece, conversion_factor=1, price=10)
+        Inventory.objects.create(product=salt, store=self.a, quantity_in_stock=50)
+        InventoryBatch.objects.create(product=salt, store=self.a, quantity=50, remaining_quantity=50, unit_cost=5)
+        sale = Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=2000, balance=2000)
+        item = SalesItem.objects.create(order=sale, product=self.p, unit=self.carton, quantity=2, sale_price=1000)
+        self.assertEqual(self.stock(), 80)
+        item.product, item.unit, item.quantity = salt, self.piece, 3
+        item.save()
+        self.assertEqual(self.stock(), 100)                # sugar fully restored
+        self.assertEqual(self.stock_in(salt, self.a), 47)  # salt: 3 taken
+
+    def test_cancelled_line_save_does_not_move_stock(self):
+        sale = Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=2000, balance=2000)
+        sale.items.create(product=self.p, unit=self.carton, quantity=2, sale_price=1000)
+        sale.cancel_sale(self.user, 'x')
+        self.assertEqual(self.stock(), 100)
+
+    def test_changing_sale_store_moves_unchanged_lines(self):
+        Inventory.objects.create(product=self.p, store=self.b, quantity_in_stock=100)
+        InventoryBatch.objects.create(product=self.p, store=self.b, quantity=100, remaining_quantity=100, unit_cost=50)
+        sale = Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=2000, balance=2000)
+        item = SalesItem.objects.create(order=sale, product=self.p, unit=self.carton, quantity=2, sale_price=1000)
+        data = self.sale_post([self.line(self.carton, 2, id=item.pk)], 2000, existing=1)
+        data['store'] = self.b.pk   # line itself unchanged
+        r = self.client.post(reverse('sales_update_view', args=[sale.pk]), data)
+        self.assertEqual(r.status_code, 302, [str(m) for m in r.context['messages']] if r.context else '')
+        self.assertEqual(self.stock_in(self.p, self.a), 100)  # was 80
+        self.assertEqual(self.stock_in(self.p, self.b), 80)   # was 100
+
 
 class TransferRequestFlowTests(TestCase):
     """Request status after a transfer is created, and bulk creation."""
