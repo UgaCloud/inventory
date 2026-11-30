@@ -1,3 +1,4 @@
+from django.core.exceptions import ValidationError
 # app/views/stock_transfer_views.py - COMPLETE FIXED VERSION
 from django.shortcuts import render, get_object_or_404, redirect
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
@@ -1074,10 +1075,15 @@ def edit_purchase_order(request, order_id):
                     # formset.save() only returns changed lines, so total
                     # over ALL of the order's lines
                     order.update_total_cost()
+
+                    # RECEIVED adds the order's stock (once); PENDING removes it
+                    order.apply_stock_status()
                     
                     messages.success(request, f'Purchase order #{order.id} updated successfully.')
                     return redirect('purchase_order_item_list', order_id=order.id)
                     
+            except ValidationError as e:
+                messages.error(request, ' '.join(e.messages))
             except Exception as e:
                 messages.error(request, f'Error updating purchase order: {str(e)}')
                 import traceback
@@ -1133,7 +1139,15 @@ def delete_purchase_order(request, order_id):
     """Delete a purchase order"""
     order = get_object_or_404(PurchaseOrder, id=order_id)
     if request.method == 'POST':
-        order.delete()
+        if order.stock_received:
+            used = order.consumed_lines()
+            if used:
+                messages.error(request, "Can't delete this purchase order: stock from "
+                               + ", ".join(item.product.name for item in used)
+                               + " has already been sold or transferred.")
+                return redirect('purchase_order_list')
+        with transaction.atomic():
+            order.delete()  # received stock is taken back out per line (pre_delete)
         messages.success(request, 'Purchase order deleted successfully.')
         return redirect('purchase_order_list')
     return render(request, 'purchase_order_confirm_delete.html', {'order': order})

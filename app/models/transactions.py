@@ -22,9 +22,50 @@ class PurchaseOrder(models.Model):
     recorded_by = models.CharField(max_length=50)
     note = models.TextField(blank=True, null=True)  
     total_cost = models.DecimalField(max_digits=16, decimal_places=2, default=0)  
+    # True while this order's lines are in inventory. Set when the order is
+    # marked RECEIVED, cleared when it goes back to PENDING (item 13).
+    stock_received = models.BooleanField(default=False, editable=False)
 
     def __str__(self):
         return f"PO-{self.id} ({self.supplier.name})"
+
+    def consumed_lines(self):
+        """Lines whose received stock has partly been sold/moved already."""
+        consumed = []
+        for item in self.items.all():
+            left = item.inventorybatch_set.aggregate(n=models.Sum('remaining_quantity'))['n'] or 0
+            if left < (item.base_quantity or 0):
+                consumed.append(item)
+        return consumed
+
+    def apply_stock_status(self):
+        """
+        Bring inventory in line with the status: RECEIVED -> this order's
+        stock is in inventory (added once); PENDING -> it is not. Raises
+        ValidationError if un-receiving stock that has already been used.
+        """
+        from django.core.exceptions import ValidationError
+        from app.signals.stock_signals import (add_purchased_stock, remove_purchased_stock,
+                                               purchase_line_base_quantity)
+
+        want = self.status == 'RECEIVED'
+        if want == self.stock_received:
+            return
+        if want:
+            for item in self.items.select_related('product', 'unit'):
+                add_purchased_stock(item, purchase_line_base_quantity(item), 'Purchase Order received')
+        else:
+            used = self.consumed_lines()
+            if used:
+                raise ValidationError(
+                    "Can't move this order back to Pending: stock from "
+                    + ", ".join(item.product.name for item in used)
+                    + " has already been sold or transferred.")
+            for item in self.items.select_related('product', 'unit'):
+                remove_purchased_stock(item.pk, item.product, self, purchase_line_base_quantity(item),
+                                       'Purchase Order set back to Pending')
+        self.stock_received = want
+        self.save(update_fields=['stock_received'])
     
     @property
     def total_items(self):

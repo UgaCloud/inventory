@@ -516,8 +516,10 @@ class PurchaseCostUnitTests(TestCase):
         ProductUnitPrice.objects.create(product=self.p, unit=self.dozen, conversion_factor=12, price=1200)
         self.store = StoreLocation.objects.create(name='Main')
         self.supplier = Supplier.objects.create(name='Acme')
+        # A received order: lines added to it go straight into stock (item 13)
         self.order = PurchaseOrder.objects.create(supplier=self.supplier, store=self.store,
-                                                  status='PENDING', recorded_by='p')
+                                                  status='RECEIVED', recorded_by='p')
+        self.order.apply_stock_status()
 
     def add(self, unit, qty, cost):
         return PurchaseOrderItem.objects.create(order=self.order, product=self.p, unit=unit,
@@ -543,6 +545,72 @@ class PurchaseCostUnitTests(TestCase):
         self.assertEqual(InventoryBatch.objects.get(purchase_order_item=item).unit_cost, 100)
         self.order.refresh_from_db()
         self.assertEqual(self.order.total_cost, 500)
+
+    # Item 13 -----------------------------------------------------------
+    def stock(self):
+        inv = Inventory.objects.filter(product=self.p, store=self.store).first()
+        return inv.quantity_in_stock if inv else 0
+
+    def pending_order(self):
+        order = PurchaseOrder.objects.create(supplier=self.supplier, store=self.store,
+                                             status='PENDING', recorded_by='p')
+        PurchaseOrderItem.objects.create(order=order, product=self.p, unit=self.carton, quantity=3, unit_cost=1000)
+        return order
+
+    def test_pending_order_adds_no_stock(self):
+        order = self.pending_order()
+        self.assertEqual(self.stock(), 0)                 # was 30
+        self.assertFalse(InventoryBatch.objects.filter(purchase_order_item__order=order).exists())
+
+    def test_receiving_adds_stock_once(self):
+        order = self.pending_order()
+        order.status = 'RECEIVED'; order.save()
+        order.apply_stock_status()
+        order.apply_stock_status()                        # second call: no-op
+        self.assertEqual(self.stock(), 30)
+        batch = InventoryBatch.objects.get(purchase_order_item__order=order)
+        self.assertEqual((batch.remaining_quantity, batch.unit_cost), (30, Decimal('100.00')))
+
+    def test_back_to_pending_removes_stock(self):
+        order = self.pending_order()
+        order.status = 'RECEIVED'; order.save(); order.apply_stock_status()
+        order.status = 'PENDING'; order.save(); order.apply_stock_status()
+        self.assertEqual(self.stock(), 0)
+        order.refresh_from_db()
+        self.assertFalse(order.stock_received)
+
+    def test_back_to_pending_refused_once_stock_is_used(self):
+        from django.core.exceptions import ValidationError
+        order = self.pending_order()
+        order.status = 'RECEIVED'; order.save(); order.apply_stock_status()
+        sale = Sales.objects.create(store=self.store, recorded_by=self.user, total_amount=100, balance=100)
+        SalesItem.objects.create(order=sale, product=self.p, unit=self.piece, quantity=5, sale_price=100)
+        order.status = 'PENDING'; order.save()
+        with self.assertRaises(ValidationError):
+            order.apply_stock_status()
+
+    def test_edit_view_receives_stock(self):
+        order = self.pending_order()
+        item = order.items.get()
+        data = {
+            'supplier': self.supplier.pk, 'store': self.store.pk, 'status': 'RECEIVED',
+            'total_cost': '0', 'note': '',
+            'items-TOTAL_FORMS': '1', 'items-INITIAL_FORMS': '1',
+            'items-MIN_NUM_FORMS': '0', 'items-MAX_NUM_FORMS': '1000',
+            'items-0-id': item.pk, 'items-0-product': self.p.pk, 'items-0-unit': self.carton.pk,
+            'items-0-quantity': 3, 'items-0-unit_cost': 1000, 'items-0-expiry_date': '',
+        }
+        r = self.client.post(reverse('edit_purchase_order', args=[order.pk]), data)
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.stock(), 30)
+
+    def test_deleting_received_order_removes_its_stock(self):
+        order = self.pending_order()
+        order.status = 'RECEIVED'; order.save(); order.apply_stock_status()
+        r = self.client.post(reverse('delete_purchase_order', args=[order.pk]))
+        self.assertEqual(r.status_code, 302)
+        self.assertFalse(PurchaseOrder.objects.filter(pk=order.pk).exists())
+        self.assertEqual(self.stock(), 0)
 
     def test_edit_total_includes_unchanged_lines(self):
         a = self.add(self.carton, 2, 1000)   # 2000, left unchanged
