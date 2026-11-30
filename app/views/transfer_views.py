@@ -39,6 +39,18 @@ from app.utils.utils import convert_to_base_units, convert_from_base_units, vali
 logger = logging.getLogger(__name__)
 
 
+def request_status_for_transfer(transfer_status):
+    """
+    Status a TransferRequest should have, given its StockTransfer's status.
+
+    A request whose transfer has been created but not dispatched stays
+    'approved'. It must never go back to 'pending', which means "awaiting
+    approval" and would put it back in the approval queue. Lists of approved
+    requests that still need a transfer filter on stock_transfers__isnull=True.
+    """
+    return 'approved' if transfer_status == 'pending' else transfer_status
+
+
 def sync_transfer_request_statuses_with_transfers():
     """Keep linked transfer requests aligned with their stock transfer status."""
     linked_transfers = StockTransfer.objects.select_related('transfer_request').filter(
@@ -47,8 +59,9 @@ def sync_transfer_request_statuses_with_transfers():
     requests_to_update = []
     for transfer in linked_transfers:
         tr = transfer.transfer_request
-        if tr and tr.status != transfer.status:
-            tr.status = transfer.status
+        expected_status = request_status_for_transfer(transfer.status)
+        if tr and tr.status != expected_status:
+            tr.status = expected_status
             if transfer.status == 'completed' and not tr.fulfilled_date:
                 tr.fulfilled_date = timezone.now()
             requests_to_update.append(tr)
@@ -955,7 +968,8 @@ def transfer_request_detail(request, request_id):
 
 @login_required
 def approve_transfer_request(request, request_id):
-    tr = get_object_or_404(TransferRequest, pk=request_id, status='pending')
+    # A request that already has a stock transfer can never be (re)approved
+    tr = get_object_or_404(TransferRequest, pk=request_id, status='pending', stock_transfers__isnull=True)
     
     if request.method == 'POST':
         action_param = request.POST.get('approve')
@@ -1131,7 +1145,7 @@ def create_stock_transfer(request):
                         created_by=request.user,
                         status='pending'
                     )
-                    tr.status = st.status
+                    tr.status = request_status_for_transfer(st.status)
                     tr.save(update_fields=['status'])
                 else:
                     st = StockTransfer.objects.create(
@@ -1400,7 +1414,7 @@ def create_transfer_from_request(request, request_id):
                     units=request_item.units,
                 )
             
-            tr.status = st.status
+            tr.status = request_status_for_transfer(st.status)
             tr.save(update_fields=['status'])
         
         try:

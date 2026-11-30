@@ -191,3 +191,64 @@ class SaleStockUnitConversionTests(TestCase):
         SalesItem.objects.create(order=sale, product=self.p, unit=self.carton, quantity=2, sale_price=1000)
         r = self.client.get(reverse('sales_update_view', args=[sale.pk]))
         self.assertEqual(r.context['formset'].total_form_count(), 1)
+
+
+class TransferRequestFlowTests(TestCase):
+    """Request status after a transfer is created, and bulk creation."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser('r', 'r@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.carton = UnitOfMeasure.objects.create(name='Carton', abbreviation='ctn')
+        self.p = Product.objects.create(name='Sugar')
+        ProductUnitPrice.objects.create(product=self.p, unit=self.piece, conversion_factor=1, price=100)
+        ProductUnitPrice.objects.create(product=self.p, unit=self.carton, conversion_factor=10, price=1000)
+        self.a = StoreLocation.objects.create(name='Alpha')
+        self.b = StoreLocation.objects.create(name='Beta')
+        Inventory.objects.create(product=self.p, store=self.a, quantity_in_stock=100)
+
+    def approved_request(self, cartons=3):
+        from app.models.transactions import TransferRequestItem
+        tr = TransferRequest.objects.create(requested_by=self.user, from_store=self.a,
+                                            to_store=self.b, status='approved')
+        TransferRequestItem.objects.create(transfer_request=tr, product=self.p,
+                                           quantity=cartons, units=self.carton)
+        return tr
+
+    def xhr_post(self, url, data=None):
+        return self.client.post(url, data or {}, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+
+    # Item 6 ------------------------------------------------------------
+    def test_request_stays_approved_after_transfer_created(self):
+        tr = self.approved_request()
+        r = self.xhr_post(reverse('create_transfer_from_request', args=[tr.pk]))
+        self.assertEqual(r.status_code, 200, r.content)
+        tr.refresh_from_db()
+        self.assertEqual(tr.status, 'approved')  # was reset to 'pending'
+        # Visiting the request list (runs the status sync) must not reset it either
+        self.client.get(reverse('transfer_request_list'))
+        tr.refresh_from_db()
+        self.assertEqual(tr.status, 'approved')
+
+    def test_sync_repairs_request_wrongly_reset_to_pending(self):
+        tr = self.approved_request()
+        StockTransfer.objects.create(transfer_request=tr, from_store=self.a, to_store=self.b, status='pending')
+        TransferRequest.objects.filter(pk=tr.pk).update(status='pending')  # old buggy state
+        self.client.get(reverse('transfer_request_list'))
+        tr.refresh_from_db()
+        self.assertEqual(tr.status, 'approved')
+
+    def test_request_with_transfer_cannot_be_approved_again(self):
+        tr = self.approved_request()
+        StockTransfer.objects.create(transfer_request=tr, from_store=self.a, to_store=self.b, status='pending')
+        TransferRequest.objects.filter(pk=tr.pk).update(status='pending')
+        r = self.client.post(reverse('approve_transfer_request', args=[tr.pk]), {'approve': 'true'})
+        self.assertEqual(r.status_code, 404)
+
+    def test_in_transit_transfer_still_mirrored_to_request(self):
+        tr = self.approved_request()
+        StockTransfer.objects.create(transfer_request=tr, from_store=self.a, to_store=self.b, status='in_transit')
+        self.client.get(reverse('transfer_request_list'))
+        tr.refresh_from_db()
+        self.assertEqual(tr.status, 'in_transit')
