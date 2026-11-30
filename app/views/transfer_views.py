@@ -352,7 +352,7 @@ def direct_stock_transfer_create(request):
                 
                 messages.success(
                     request, 
-                    f'Direct stock transfer # created successfully with {items_created} item(s).'
+                    f'Direct stock transfer #ST{stock_transfer.id:04d} created successfully with {items_created} item(s).'
                 )
                 return redirect('stock_transfer_list')
                     

@@ -815,7 +815,10 @@ function selectDropdownOption(option, filter, event) {
     const value = option.dataset.value;
     const text = option.textContent;
     const select = document.getElementById('id_' + filter);
-    const selectedText = document.getElementById('selected' + filter.charAt(0).toUpperCase() + filter.slice(1) + 'Text');
+    // Label ids are PascalCase: 'from_store' -> 'selectedFromStoreText',
+    // 'status' -> 'selectedStatusText'
+    const pascalName = filter.split('_').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join('');
+    const selectedText = document.getElementById('selected' + pascalName + 'Text');
     
     if (!select || !selectedText) return;
     
@@ -1020,7 +1023,9 @@ class StockManager {
         this.abortControllers.set(cacheKey, controller);
         
         try {
-            const url = `/api/product/${productId}/stock-info/?store_id=${storeId}&t=${Date.now()}`;
+            // get_product_stock_transfer_info: returns available_stock (base
+            // units), unit_cost, reorder_level and the product's units list
+            const url = `{% url 'get_product_stock_transfer_info' %}?product_id=${encodeURIComponent(productId)}&store_id=${encodeURIComponent(storeId)}&t=${Date.now()}`;
             
             const response = await fetch(url, { 
                 signal: controller.signal,
@@ -2272,6 +2277,13 @@ function refreshFeatherIcons() {
 .dropdown-search-options {
     max-height: 250px;
     overflow-y: auto;
+}
+
+/* The product/unit search menus are absolutely positioned inside the items
+   table. .table-responsive (overflow:auto) clipped them to the table height,
+   hiding the options, so let them overflow inside the direct transfer modal. */
+#directTransferModal .table-responsive {
+    overflow: visible;
 }
 
 .dropdown-search-option {
