@@ -220,24 +220,34 @@ def sync_sale_finance(sale, old_customer_id=None, create_missing=True):
                                           description=sale_desc, debit=sale.total_amount, credit=0,
                                           note=sale.note or '')
 
-        # Payment + PAYMENT credit = amount paid
+        # The sale's own Payment covers what was paid AT the sale. Later
+        # customer payments are separate Payments allocated to the sale
+        # (PaymentAllocation) and are already included in amount_paid, so
+        # they must not be counted again here.
+        from django.db.models import Sum
+        from app.models.customers import PaymentAllocation
+        allocated_later = PaymentAllocation.objects.filter(sale_id=sale.pk).exclude(
+            payment__reference=receipt).aggregate(total=Sum('amount'))['total'] or 0
+        paid_at_sale = max(int(sale.amount_paid) - int(allocated_later), 0)
+
         payment = Payment.objects.filter(reference=receipt, customer_id=sale.customer_id).first()
         credit = CustomerLedger.objects.filter(customer_id=sale.customer_id, transaction_type='PAYMENT',
                                                description=pay_desc)
-        if sale.amount_paid > 0 and sale.payment_method_id:
+        if paid_at_sale > 0 and sale.payment_method_id:
             if payment:
-                payment.amount = sale.amount_paid
-                payment.payment_method_id = sale.payment_method_id
-                payment.save(update_fields=['amount', 'payment_method'])
+                if payment.amount != paid_at_sale or payment.payment_method_id != sale.payment_method_id:
+                    payment.amount = paid_at_sale
+                    payment.payment_method_id = sale.payment_method_id
+                    payment.save(update_fields=['amount', 'payment_method'])
                 if credit.exists():
-                    credit.update(credit=sale.amount_paid)
+                    credit.exclude(credit=paid_at_sale).update(credit=paid_at_sale)
                 else:
                     CustomerLedger.objects.create(customer_id=sale.customer_id, transaction_type='PAYMENT',
-                                                  description=pay_desc, debit=0, credit=sale.amount_paid,
+                                                  description=pay_desc, debit=0, credit=paid_at_sale,
                                                   note=payment.note or '')
             elif create_missing:
                 # post_save signal creates the PAYMENT ledger credit
-                Payment.objects.create(customer_id=sale.customer_id, amount=sale.amount_paid,
+                Payment.objects.create(customer_id=sale.customer_id, amount=paid_at_sale,
                                        payment_method_id=sale.payment_method_id, reference=receipt,
                                        note=f"Payment for sale {receipt}")
         else:

@@ -14,7 +14,8 @@ For each sale:
         capped at the total;
       - balance = total - amount_paid, status recomputed.
     Then its existing Payment / CustomerLedger / CashFlow rows are brought in
-    line (sync_sale_finance with create_missing=False). A paid customer sale
+    line (sync_sale_finance with create_missing=False); the sale's own Payment
+    is amount_paid minus later payments allocated to it. A paid customer sale
     with NO Payment record keeps its ledger rows as they are, so no false
     debt is created; it is listed for manual review.
   * Without lines: left untouched (nothing to recompute from).
@@ -64,7 +65,11 @@ class Command(BaseCommand):
                     sale.status = sale.resolve_status()
                     after = (sale.total_amount, sale.amount_paid, sale.balance, sale.status)
                     if before != after:
-                        sale.save(update_fields=['total_amount', 'amount_paid', 'balance', 'status'])
+                        # .update(), not save(): Sales post_save recomputes the
+                        # customer's balance from the ledger, which would
+                        # rewrite balances whose ledger rows did not change
+                        Sales.objects.filter(pk=sale.pk).update(
+                            total_amount=total, amount_paid=paid, balance=total - paid, status=sale.status)
                         changed.append((sale.receipt_no, before, after))
 
                     has_payment = Payment.objects.filter(reference=sale.receipt_no).exists()

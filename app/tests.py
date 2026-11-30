@@ -396,6 +396,19 @@ class SaleFinanceCorrectionTests(TestCase):
 
         self.assertIn('Changed 0 sale', self.run_fix())         # second run: no-op
 
+    def test_later_payments_are_not_counted_twice(self):
+        from app.models.customers import Payment
+        from app.services.customer_transactions import allocate_bulk_payment_to_sales
+        jane = self.customer()
+        sale = self.record([self.line(self.carton, 1)], total=1000, paid=400, customer=jane)
+        allocate_bulk_payment_to_sales(jane, 600, self.cash, reference='', note='later')
+        sale.refresh_from_db()
+        self.assertEqual(sale.amount_paid, 1000)               # 400 at sale + 600 later
+        self.run_fix()
+        jane.refresh_from_db()
+        self.assertEqual(Payment.objects.get(reference=sale.receipt_no).amount, 400)  # not 1000
+        self.assertEqual(jane.balance, 0)                      # not -600
+
 
 class TransferRequestFlowTests(TestCase):
     """Request status after a transfer is created, and bulk creation."""
