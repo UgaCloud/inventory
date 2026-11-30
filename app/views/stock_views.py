@@ -1389,7 +1389,11 @@ def apply_stock_adjustment(request, adjustment_id):
     """Apply a stock adjustment"""
     adjustment = get_object_or_404(StockAdjustment, id=adjustment_id)
     if request.method == 'POST':
-        applied = adjustment.apply(applied_by=getattr(request.user, 'username', None))
+        try:
+            applied = adjustment.apply(applied_by=getattr(request.user, 'username', None))
+        except ValidationError as e:
+            messages.error(request, ' '.join(e.messages))
+            return redirect('stock_adjustment_detail', adjustment_id=adjustment.id)
         if applied:
             messages.success(request, 'Stock adjustment applied successfully.')
         else:

@@ -7,7 +7,7 @@ from django.urls import reverse
 from app.models.products import Product, UnitOfMeasure, ProductUnitPrice, StoreLocation, Inventory
 from app.models.transactions import (
     InventoryBatch, PurchaseOrder, PurchaseOrderItem, Sales, SalesItem, StockTransfer,
-    StockTransferItem, TransferRequest,
+    StockTransferItem, TransferRequest, StockAdjustment, StockMovement,
 )
 from app.models.suppliers import Supplier
 from decimal import Decimal
@@ -652,3 +652,65 @@ class PurchaseCostUnitTests(TestCase):
         self.assertEqual(r.status_code, 302)
         self.order.refresh_from_db()
         self.assertEqual(self.order.total_cost, 2600)  # was 600: unchanged line dropped
+
+
+class StockAdjustmentTests(TestCase):
+    """Item 14: adjustments use the chosen unit and never clamp silently."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser('a', 'a@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.kg = UnitOfMeasure.objects.create(name='Kilogram', abbreviation='kg')
+        self.sack = UnitOfMeasure.objects.create(name='Sack 25', abbreviation='s25')
+        self.p = Product.objects.create(name='Sugar')
+        ProductUnitPrice.objects.create(product=self.p, unit=self.kg, conversion_factor=1, price=100)
+        ProductUnitPrice.objects.create(product=self.p, unit=self.sack, conversion_factor=25, price=2500)
+        self.store = StoreLocation.objects.create(name='Main')
+        self.inv = Inventory.objects.create(product=self.p, store=self.store, quantity_in_stock=60)
+        InventoryBatch.objects.create(product=self.p, store=self.store, quantity=60,
+                                      remaining_quantity=60, unit_cost=90)
+
+    def adjust(self, unit, qty, cost=''):
+        return self.client.post(reverse('adjust_stock'), {
+            'store': self.store.pk, 'product': self.p.pk, 'unit': unit.pk,
+            'quantity_change': qty, 'unit_cost': cost, 'reference': '', 'reason': 'test',
+        }, HTTP_REFERER='/')
+
+    def stock(self):
+        self.inv.refresh_from_db()
+        return self.inv.quantity_in_stock
+
+    def batches_left(self):
+        return sum(InventoryBatch.objects.filter(product=self.p, store=self.store)
+                   .values_list('remaining_quantity', flat=True))
+
+    def test_decrease_in_sacks_uses_conversion(self):
+        self.adjust(self.sack, -2)
+        self.assertEqual(self.stock(), 10)                # 60 - 50 (was 60 - 2)
+        self.assertEqual(self.batches_left(), 10)         # batches drawn down too
+        mv = StockMovement.objects.filter(transaction_type='ADJUSTMENT').get()
+        self.assertEqual((mv.quantity, mv.units_in_stock), (-50, 10))
+
+    def test_decrease_beyond_stock_is_refused_not_clamped(self):
+        r = self.adjust(self.sack, -3)                    # 75 kg > 60 in stock
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.stock(), 60)
+        self.assertFalse(StockAdjustment.objects.exists())   # rolled back
+        self.assertFalse(StockMovement.objects.filter(transaction_type='ADJUSTMENT').exists())
+
+    def test_increase_in_sacks_costs_batch_per_base_unit(self):
+        self.adjust(self.sack, 1, 2500)
+        self.assertEqual(self.stock(), 85)
+        batch = InventoryBatch.objects.exclude(unit_cost=90).get()
+        self.assertEqual((batch.quantity, batch.unit_cost), (25, Decimal('100.00')))
+
+    def test_batch_reference_applies_all_or_nothing(self):
+        a = StockAdjustment.objects.create(store=self.store, product=self.p, unit=self.kg, reference='R1',
+                                           quantity_change=10, created_by=self.user)
+        StockAdjustment.objects.create(store=self.store, product=self.p, unit=self.sack, reference='R1',
+                                       quantity_change=-100, created_by=self.user)
+        from django.core.exceptions import ValidationError
+        with self.assertRaises(ValidationError):
+            a.apply()
+        self.assertEqual(self.stock(), 60)
+        self.assertFalse(StockAdjustment.objects.filter(status='applied').exists())

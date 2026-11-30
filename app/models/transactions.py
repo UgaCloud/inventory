@@ -1160,11 +1160,34 @@ class StockAdjustment(models.Model):
                 defaults={'quantity_in_stock': 0}
             )
 
-            inv.quantity_in_stock = inv.quantity_in_stock + int(self.quantity_change)
-            if inv.quantity_in_stock < 0:
-                # Business decision: prevent negative stock; clamp to zero
-                inv.quantity_in_stock = 0
+            change = int(self.quantity_change)
+            if inv.quantity_in_stock + change < 0:
+                # Refuse rather than clamp: clamping to 0 silently dropped
+                # part of the change while the movement logged all of it
+                from django.core.exceptions import ValidationError
+                raise ValidationError(
+                    f"Can't remove {-change} base unit(s) of {self.product.name} from {store.name}: "
+                    f"only {inv.quantity_in_stock} in stock.")
+            inv.quantity_in_stock = inv.quantity_in_stock + change
             inv.save(update_fields=['quantity_in_stock'])
+
+            if change < 0:
+                # Take the removed units out of the batch layer too (FIFO,
+                # unexpired first, then expired) so batch totals match stock
+                from django.db.models import Q
+                to_remove = -change
+                batches = InventoryBatch.objects.select_for_update().filter(
+                    product=self.product, store=store, remaining_quantity__gt=0)
+                live = batches.filter(Q(expiry_date__gte=timezone.now().date()) | Q(expiry_date__isnull=True))
+                expired = batches.filter(expiry_date__lt=timezone.now().date())
+                for batch in list(live.order_by('expiry_date', 'received_date')) + \
+                        list(expired.order_by('expiry_date', 'received_date')):
+                    if to_remove <= 0:
+                        break
+                    take = min(batch.remaining_quantity, to_remove)
+                    batch.remaining_quantity -= take
+                    batch.save(update_fields=['remaining_quantity'])
+                    to_remove -= take
 
             # Record movement for audit
             StockMovement.objects.create(
@@ -1180,11 +1203,19 @@ class StockAdjustment(models.Model):
 
             # If positive change and unit_cost provided, create a batch for traceability
             if self.quantity_change > 0 and self.unit_cost:
+                # unit_cost is per chosen unit; batches are costed per BASE unit
+                from decimal import Decimal
+                from app.models.products import ProductUnitPrice
+                cf = 1
+                cost_unit = self.ui_unit_id or self.unit_id
+                if cost_unit:
+                    pu = ProductUnitPrice.objects.filter(product=self.product, unit_id=cost_unit).first()
+                    cf = pu.conversion_factor if pu and pu.conversion_factor else 1
                 InventoryBatch.objects.create(
                     product=self.product,
                     store=store,
                     quantity=self.quantity_change,
-                    unit_cost=self.unit_cost,
+                    unit_cost=(Decimal(self.unit_cost) / Decimal(str(cf))).quantize(Decimal('0.01')),
                     remaining_quantity=self.quantity_change,
                     expiry_date=None,
                     purchase_order_item=None
@@ -1199,18 +1230,21 @@ class StockAdjustment(models.Model):
         from django.db import transaction
         from django.utils import timezone
 
-        # Gather target rows to apply
-        if self.reference:
-            qs = StockAdjustment.objects.select_for_update().filter(
-                reference=self.reference, store=self.store, status='pending'
-            )
-        else:
-            qs = StockAdjustment.objects.select_for_update().filter(pk=self.pk, status='pending')
-
-        if not qs.exists():
-            return False
-
+        # All rows apply or none do: a row refused for insufficient stock
+        # (ValidationError) rolls back the rows applied before it.
         with transaction.atomic():
+            # select_for_update must run inside the transaction (MySQL raises
+            # TransactionManagementError otherwise)
+            if self.reference:
+                qs = StockAdjustment.objects.select_for_update().filter(
+                    reference=self.reference, store=self.store, status='pending'
+                )
+            else:
+                qs = StockAdjustment.objects.select_for_update().filter(pk=self.pk, status='pending')
+
+            if not qs.exists():
+                return False
+
             for adj in qs:
                 adj.apply_to_inventory()
                 adj.status = 'applied'
