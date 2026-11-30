@@ -604,6 +604,29 @@ class PurchaseCostUnitTests(TestCase):
         self.assertEqual(r.status_code, 302)
         self.assertEqual(self.stock(), 30)
 
+    def test_mark_received_button_adds_stock_once(self):
+        order = self.pending_order()
+        url = reverse('mark_purchase_order_received', args=[order.pk])
+        self.assertEqual(self.client.post(url).status_code, 302)
+        self.client.post(url)                             # double click: no-op
+        order.refresh_from_db()
+        self.assertEqual((order.status, order.stock_received), ('RECEIVED', True))
+        self.assertEqual(self.stock(), 30)
+
+    def test_mark_received_legacy_pending_order_adds_nothing(self):
+        # Orders from before item 13 already added their stock on save
+        order = self.pending_order()
+        PurchaseOrder.objects.filter(pk=order.pk).update(stock_received=True)
+        add_before = self.stock()
+        self.client.post(reverse('mark_purchase_order_received', args=[order.pk]))
+        self.assertEqual(self.stock(), add_before)
+
+    def test_mark_received_requires_post(self):
+        order = self.pending_order()
+        self.client.get(reverse('mark_purchase_order_received', args=[order.pk]))
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'PENDING')
+
     def test_deleting_received_order_removes_its_stock(self):
         order = self.pending_order()
         order.status = 'RECEIVED'; order.save(); order.apply_stock_status()

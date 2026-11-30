@@ -1153,6 +1153,29 @@ def delete_purchase_order(request, order_id):
     return render(request, 'purchase_order_confirm_delete.html', {'order': order})
 
 @login_required
+def mark_purchase_order_received(request, order_id):
+    """One-click: set a Pending order to RECEIVED, which adds its stock."""
+    order = get_object_or_404(PurchaseOrder, id=order_id)
+    if request.method != 'POST':
+        return redirect('purchase_order_list')
+    if order.status == 'RECEIVED':
+        messages.info(request, f'Purchase order #{order.id} is already received.')
+    elif not order.items.exists():
+        messages.error(request, f'Purchase order #{order.id} has no items to receive.')
+    else:
+        already_in_stock = order.stock_received  # orders from before item 13
+        with transaction.atomic():
+            order.status = 'RECEIVED'
+            order.save(update_fields=['status'])
+            order.apply_stock_status()
+        if already_in_stock:
+            messages.success(request, f'Purchase order #{order.id} marked as received '
+                                      f'(its stock was already in inventory).')
+        else:
+            messages.success(request, f'Purchase order #{order.id} marked as received; its stock has been added.')
+    return redirect(request.POST.get('next') or 'purchase_order_list')
+
+@login_required
 def purchase_order_item_list(request, order_id):
     """List items for a purchase order"""
     order = get_object_or_404(PurchaseOrder, id=order_id)

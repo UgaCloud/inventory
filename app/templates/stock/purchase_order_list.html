@@ -2,18 +2,7 @@
 {% load static %}
 
 {% block content %}
-    <!-- Display Messages at the top -->
-    {% if messages %}
-    <div class="container mt-3">
-        {% for message in messages %}
-        <div class="alert alert-{{ message.tags }} alert-dismissible fade show" role="alert">
-            {{ message }}
-            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-        </div>
-        {% endfor %}
-    </div>
-    {% endif %}
-
+    {# Messages are shown by basic/base.html #}
     <div class="page-header">
         <div class="add-item d-flex">
             <div class="page-title">
@@ -140,6 +129,14 @@
                                         <a class="me-2 edit-icon p-2" href="{% url 'purchase_order_item_list' purchase.id %}" title="View Items">
                                             <i data-feather="eye" class="feather-eye"></i>
                                         </a>
+                                        {% if purchase.status == 'PENDING' %}
+                                        <form method="post" action="{% url 'mark_purchase_order_received' purchase.id %}" class="d-inline mark-received-form">
+                                            {% csrf_token %}
+                                            <button type="submit" class="me-2 edit-icon p-2 border-0 bg-transparent text-success" title="Mark as Received (adds stock)">
+                                                <i data-feather="check-circle" class="feather-check-circle"></i>
+                                            </button>
+                                        </form>
+                                        {% endif %}
                                         <a class="me-2 edit-icon p-2 edit-order-btn" href="javascript:void(0);" 
                                            data-order-id="{{ purchase.id }}"
                                            data-bs-toggle="modal" 
