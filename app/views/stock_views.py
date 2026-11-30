@@ -18,6 +18,7 @@ from app.forms.transaction_forms import *
 from app.models.products import Product, UnitOfMeasure, Inventory, ProductUnitPrice
 from app.selectors.transaction_selectors import *
 from app.utils.utils import convert_to_base_units, convert_from_base_units
+from app.views.transfer_views import request_status_for_transfer
 
 logger = logging.getLogger(__name__)
 
@@ -447,19 +448,18 @@ def create_bulk_transfers(request):
                     )
                     
                     for request_item in transfer_request.items.all():
-                        # Use base_quantity from the transfer request item
+                        # UI quantity + unit; StockTransferItem.save() derives
+                        # base_quantity (and original_quantity) from them.
                         StockTransferItem.objects.create(
                             stock_transfer=stock_transfer,
                             product=request_item.product,
-                            quantity=request_item.base_quantity,  # Store as base quantity
+                            quantity=request_item.quantity,
                             units=request_item.units,
-                            original_quantity=request_item.quantity,  # Store original for display
-                            base_quantity=request_item.base_quantity,  # Explicitly store base quantity
-                            transfer_request_item=request_item
                         )
-                    
-                    transfer_request.status = 'fulfilled'
-                    transfer_request.save()
+
+                    # Transfer is pending dispatch: request stays 'approved'
+                    transfer_request.status = request_status_for_transfer(stock_transfer.status)
+                    transfer_request.save(update_fields=['status'])
                     created_count += 1
                     
             except TransferRequest.DoesNotExist:
@@ -467,13 +467,18 @@ def create_bulk_transfers(request):
             except Exception as e:
                 errors.append(f"Error creating transfer from request #{request_id}: {str(e)}")
         
+        if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.content_type == 'application/json':
+            return JsonResponse({
+                'success': created_count > 0,
+                'created': created_count,
+                'errors': errors,
+                'error': ' | '.join(errors[:5]) if errors else '',
+            }, status=200)
+
         if created_count > 0:
             messages.success(request, f'Successfully created {created_count} stock transfer(s).')
         if errors:
             messages.warning(request, f'Some transfers failed: {" | ".join(errors[:5])}')
-        
-        if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.content_type == 'application/json':
-            return JsonResponse({'success': True, 'created': created_count, 'errors': errors}, status=200)
 
         return redirect('stock_transfer_list')
     

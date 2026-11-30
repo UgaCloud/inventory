@@ -252,3 +252,33 @@ class TransferRequestFlowTests(TestCase):
         self.client.get(reverse('transfer_request_list'))
         tr.refresh_from_db()
         self.assertEqual(tr.status, 'in_transit')
+
+    # Item 5 ------------------------------------------------------------
+    def test_bulk_create_transfers(self):
+        tr1, tr2 = self.approved_request(3), self.approved_request(2)
+        r = self.xhr_post(reverse('create_bulk_transfers'), {'request_ids': [tr1.pk, tr2.pk]})
+        data = r.json()
+        self.assertTrue(data['success'], data)
+        self.assertEqual(data['created'], 2)
+        self.assertEqual(data['errors'], [])
+        item = StockTransferItem.objects.get(stock_transfer__transfer_request=tr1)
+        self.assertEqual((item.quantity, item.base_quantity), (3, 30))  # no double conversion
+        tr1.refresh_from_db()
+        self.assertEqual(tr1.status, 'approved')
+
+    def test_bulk_create_reports_failure(self):
+        tr = self.approved_request()
+        self.xhr_post(reverse('create_bulk_transfers'), {'request_ids': [tr.pk]})
+        r = self.xhr_post(reverse('create_bulk_transfers'), {'request_ids': [tr.pk]})
+        data = r.json()
+        self.assertFalse(data['success'])
+        self.assertEqual(data['created'], 0)
+        self.assertIn('already exists', data['error'])
+        self.assertEqual(StockTransfer.objects.filter(transfer_request=tr).count(), 1)
+
+    def test_model_approve_creates_transfer(self):
+        from app.models.transactions import TransferRequestItem
+        tr = TransferRequest.objects.create(requested_by=self.user, from_store=self.a, to_store=self.b)
+        TransferRequestItem.objects.create(transfer_request=tr, product=self.p, quantity=3, units=self.carton)
+        st = tr.approve(self.user)
+        self.assertEqual(st.items.get().base_quantity, 30)

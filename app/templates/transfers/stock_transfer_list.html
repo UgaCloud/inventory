@@ -1644,22 +1644,28 @@ function createBulkTransfers() {
         method: 'POST',
         headers: {
             'X-CSRFToken': csrftoken,
+            // Ask the view for JSON instead of a redirect
+            'X-Requested-With': 'XMLHttpRequest',
         },
         body: formData
     }).then(async resp => {
         const modal = bootstrap.Modal.getInstance(document.getElementById('approvedRequestsModal'));
         if (modal) modal.hide();
         hideLoadingModal(loadingModal);
-        
+
         try {
             const data = await resp.json();
-            if (data.success) {
+            const failed = (data.errors || []).length;
+            if (data.success && !failed) {
                 showResultModal('Success', `Successfully created ${data.created} transfer(s)`, true);
+            } else if (data.success) {
+                // Partial success: reload on close so the new transfers show
+                showResultModal('Success', `Created ${data.created} transfer(s). ${failed} failed: ${data.error}`, true);
             } else {
                 showResultModal('Error', 'Failed to create bulk transfers: ' + (data.error || 'Unknown error'), false);
             }
         } catch {
-            showResultModal('Success', 'Transfers created successfully!', true);
+            showResultModal('Error', 'Unexpected response from server — please refresh to check whether transfers were created.', false);
         }
     }).catch(err => {
         console.error('Error creating bulk transfers:', err);

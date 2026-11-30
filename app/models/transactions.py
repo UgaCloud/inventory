@@ -560,14 +560,12 @@ class TransferRequest(models.Model):
             
             # Add items to the stock transfer
             for request_item in self.items.all():
+                # base_quantity/original_quantity are derived in save()
                 StockTransferItem.objects.create(
                     stock_transfer=stock_transfer,
                     product=request_item.product,
                     quantity=request_item.quantity,
                     units=request_item.units,
-                    transfer_request_item=request_item,
-                    base_quantity=request_item.base_quantity,
-                    original_quantity=request_item.quantity
                 )
             
             return stock_transfer    
