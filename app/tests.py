@@ -264,6 +264,73 @@ class SaleStockUnitConversionTests(TestCase):
         self.assertEqual(self.stock_in(self.p, self.b), 80)   # was 100
 
 
+class SaleMoneyTests(TestCase):
+    """Item 12: sale money fields come from the lines; edits keep Payment/ledger in step."""
+
+    # Reuse the sale fixtures/helpers without re-running that class's tests
+    setUp = SaleStockUnitConversionTests.setUp
+    sale_post = SaleStockUnitConversionTests.sale_post
+    line = SaleStockUnitConversionTests.line
+
+    def customer(self):
+        from app.models.customers import Customer
+        return Customer.objects.create(name='Jane')
+
+    def record(self, lines, total, paid, received=None, customer=None):
+        data = self.sale_post(lines, total)
+        data.update({'amount_paid': paid, 'amount_received': received if received is not None else paid,
+                     'balance': total - paid})
+        if customer:
+            data['customer'] = customer.pk
+        r = self.client.post(reverse('record_sale'), data)
+        self.assertEqual(r.status_code, 302, [str(m) for m in r.context['messages']] if r.context else '')
+        return Sales.objects.latest('id')
+
+    def test_browser_total_is_ignored(self):
+        sale = self.record([self.line(self.carton, 2)], total=1, paid=1)  # lines are worth 2000
+        self.assertEqual(sale.total_amount, 2000)
+        self.assertEqual(sale.balance, 1999)
+        self.assertEqual(sale.status, 'PARTIALLY_PAID')
+
+    def test_overpayment_is_change_not_negative_balance(self):
+        sale = self.record([self.line(self.carton, 2)], total=2000, paid=2500)
+        self.assertEqual((sale.amount_paid, sale.balance, sale.change), (2000, 0, 500))
+        self.assertEqual(sale.status, 'FULFILLED')   # was PARTIALLY_PAID with balance -500
+
+    def test_edit_updates_payment_and_ledger(self):
+        from app.models.customers import Payment, CustomerLedger
+        jane = self.customer()
+        sale = self.record([self.line(self.carton, 2)], total=2000, paid=2000, customer=jane)
+        self.assertEqual(Payment.objects.get(reference=sale.receipt_no).amount, 2000)
+        item = sale.items.get()
+
+        data = self.sale_post([self.line(self.carton, 1, id=item.pk)], 1000, existing=1)
+        data.update({'amount_paid': 1000, 'amount_received': 1000, 'balance': 0, 'customer': jane.pk})
+        r = self.client.post(reverse('sales_update_view', args=[sale.pk]), data)
+        self.assertEqual(r.status_code, 302, [str(m) for m in r.context['messages']] if r.context else '')
+
+        sale.refresh_from_db(); jane.refresh_from_db()
+        self.assertEqual((sale.total_amount, sale.amount_paid, sale.balance), (1000, 1000, 0))
+        self.assertEqual(Payment.objects.get(reference=sale.receipt_no).amount, 1000)  # was 2000
+        ledger = CustomerLedger.objects.filter(customer=jane)
+        self.assertEqual(ledger.get(transaction_type='SALE').debit, 1000)              # was 2000
+        self.assertEqual(ledger.get(transaction_type='PAYMENT').credit, 1000)          # was 2000
+        self.assertEqual(jane.balance, 0)
+
+    def test_edit_to_unpaid_removes_payment(self):
+        from app.models.customers import Payment
+        jane = self.customer()
+        sale = self.record([self.line(self.carton, 2)], total=2000, paid=2000, customer=jane)
+        item = sale.items.get()
+        data = self.sale_post([self.line(self.carton, 2, id=item.pk)], 2000, existing=1)
+        data.update({'amount_paid': 0, 'amount_received': 0, 'balance': 2000, 'customer': jane.pk})
+        r = self.client.post(reverse('sales_update_view', args=[sale.pk]), data)
+        self.assertEqual(r.status_code, 302, [str(m) for m in r.context['messages']] if r.context else '')
+        jane.refresh_from_db()
+        self.assertFalse(Payment.objects.filter(reference=sale.receipt_no).exists())
+        self.assertEqual(jane.balance, 2000)   # owes the full sale
+
+
 class TransferRequestFlowTests(TestCase):
     """Request status after a transfer is created, and bulk creation."""
 

@@ -224,8 +224,32 @@ class Sales(models.Model):
         return sum(item.base_quantity for item in self.items.all())  # FIXED: base_quantity
 
     def update_total_amount(self):
-        self.total_amount = sum(item.amount() for item in self.items.all())
-        self.save(update_fields=["total_amount"])
+        """Called by the SalesItem signal: keep total, balance and status in step."""
+        self.total_amount = int(sum(item.amount() for item in self.items.all()))
+        self.balance = self.total_amount - self.amount_paid
+        self.status = self.resolve_status()
+        self.save(update_fields=["total_amount", "balance", "status"])
+
+    def apply_payment(self, amount_paid, amount_received=None):
+        """
+        Set the money fields from the saved lines, never from the browser.
+
+        total_amount = sum of line amounts. amount_paid is capped at the total
+        (an overpayment is change, not a negative balance). change =
+        amount_received - amount_paid, where the cash handed over is at least
+        what was paid.
+        """
+        total = int(sum(item.amount() for item in self.items.all()))
+        requested = max(0, int(amount_paid or 0))
+        paid = min(requested, total)
+        self.total_amount = total
+        self.amount_paid = paid
+        self.balance = total - paid
+        if amount_received is not None:
+            received = max(int(amount_received or 0), requested)
+            self.amount_received = received
+            self.change = received - paid
+        self.save()
 
     @property
     def number_of_items(self):

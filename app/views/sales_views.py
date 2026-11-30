@@ -73,11 +73,13 @@ def record_sales_view(request):
         amount_paid = int(float(request.POST.get('amount_paid', 0)))
         amount_received = int(float(request.POST.get('amount_received', 0)))
         
-        # Calculate balance (this is what triggers the status logic)
-        balance = total_amount - amount_paid
-
         if form.is_valid() and formset.is_valid():
             sale_data = form.save(commit=False)
+
+            # Money comes from the lines, not the browser's total_amount
+            total_amount = formset_lines_total(formset)
+            amount_paid = min(max(amount_paid, 0), total_amount)
+            balance = total_amount - amount_paid
 
             # ---- stock validation (base units) ----
             has_stock_errors = not validate_sale_lines_stock(request, formset, sale_data.store)
@@ -113,6 +115,10 @@ def record_sales_view(request):
                     for item in sale_items:
                         item.order = sale
                         item.save()
+
+                    # Recompute from the saved lines (caps overpayment as change)
+                    sale.apply_payment(amount_paid, amount_received)
+                    amount_paid = sale.amount_paid
                     
                     # ---- CRITICAL FIX: Create Payment record if amount_paid > 0 ----
                     if amount_paid > 0 and sale.payment_method and sale.customer:
@@ -270,12 +276,18 @@ def sales_update_view(request, pk):
         form = SalesForm(request.POST, instance=sale)
         formset = SalesItemFormSet(request.POST, instance=sale, queryset=get_sales_items_for_sale(sale))
         
-        total_amount = int(float(request.POST.get('total_amount', 0)))
-        amount_paid = int(float(request.POST.get('amount_paid', 0)))
-        balance = total_amount - amount_paid
+        amount_paid = int(float(request.POST.get('amount_paid', 0) or 0))
+        amount_received = request.POST.get('amount_received')
+        amount_received = int(float(amount_received)) if amount_received not in (None, '') else None
+        old_customer_id = sale.customer_id
+        old_receipt_no = sale.receipt_no
         
         if form.is_valid() and formset.is_valid():
             sale = form.save(commit=False)
+            # A blank receipt_no would make save() generate a new number and
+            # orphan the sale's Payment/ledger/cash-flow rows
+            if not sale.receipt_no:
+                sale.receipt_no = old_receipt_no
 
             # Validate stock availability for updates (base units, adding back
             # what this sale already holds)
@@ -296,11 +308,8 @@ def sales_update_view(request, pk):
             
             try:
                 with transaction.atomic():
-                    # Update sale amounts - the status will be auto-calculated on save
-                    sale.total_amount = total_amount
-                    sale.amount_paid = amount_paid
-                    sale.balance = balance  # This triggers the status logic
-                    
+                    # Money fields are recomputed from the lines after they
+                    # are saved (apply_payment below)
                     # Set recorded_by to current user (or keep original if not changing)
                     sale.recorded_by = request.user
 
@@ -324,6 +333,11 @@ def sales_update_view(request, pk):
                     # Delete removed items
                     for obj in formset.deleted_objects:
                         obj.delete()
+
+                    # Totals from the saved lines; then bring Payment, ledger
+                    # and cash flow in line with the edited sale
+                    sale.apply_payment(amount_paid, amount_received)
+                    sync_sale_finance(sale, old_customer_id=old_customer_id)
                     
                     # NOTE: Inventory updates are now handled by signals
                     # When SalesItems are saved/deleted, signals will automatically

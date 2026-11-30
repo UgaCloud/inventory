@@ -3,6 +3,17 @@ from app.models.products import *
 from django.db import transaction
 
 
+def formset_lines_total(formset):
+    """Sum of quantity x sale_price over the formset's live (non-deleted) lines."""
+    total = 0
+    for f in formset.forms:
+        cd = getattr(f, 'cleaned_data', None) or {}
+        if not cd or cd.get('DELETE') or not cd.get('product'):
+            continue
+        total += int(cd.get('quantity') or 0) * int(cd.get('sale_price') or 0)
+    return total
+
+
 def sold_base_quantity(item):
     """Base units a sale line took out of stock (falls back for legacy rows)."""
     qty = item.base_quantity
@@ -161,3 +172,77 @@ def move_sale_stock_to_store(sale, old_store_id, new_store):
             continue
         _return_sold_stock(item.product, old_store, qty, sale, 'Sale (store changed, return)')
         _deduct_sold_stock(item.product, new_store, qty, sale, 'Sale (store changed)')
+
+
+def sync_sale_finance(sale, old_customer_id=None):
+    """
+    Bring the records created alongside a sale in line with the sale as it
+    is now (after an edit): the customer's Payment, the CustomerLedger SALE
+    debit and PAYMENT credit, and the CashFlow SALE entry. Previously these
+    were only written when the sale was created, so edits made them drift.
+    """
+    from app.models.customers import Customer, CustomerLedger, Payment
+    from app.models.finance import CashFlow
+    from app.signals.customers_signals import update_customer_balance
+
+    receipt = sale.receipt_no
+    sale_desc = f'Sale (Receipt: {receipt})'
+    pay_desc = f'Payment received (Ref: {receipt})'
+    affected = {cid for cid in (old_customer_id, sale.customer_id) if cid}
+
+    # Ledger rows/payments under a customer the sale no longer belongs to
+    stale = CustomerLedger.objects.filter(description__in=[sale_desc, pay_desc])
+    payments = Payment.objects.filter(reference=receipt)
+    if sale.customer_id:
+        stale = stale.exclude(customer_id=sale.customer_id)
+        stale_payments = payments.exclude(customer_id=sale.customer_id)
+    else:
+        stale_payments = payments
+    affected |= set(stale.values_list('customer_id', flat=True))
+    affected |= set(stale_payments.values_list('customer_id', flat=True))
+    stale.delete()
+    stale_payments.delete()  # its post_delete signal finds no ledger row left
+
+    if sale.customer_id:
+        # SALE debit = sale total
+        entry = CustomerLedger.objects.filter(customer_id=sale.customer_id, transaction_type='SALE',
+                                              description=sale_desc).first()
+        if entry:
+            if entry.debit != sale.total_amount:
+                entry.debit = sale.total_amount
+                entry.save(update_fields=['debit'])
+        else:
+            CustomerLedger.objects.create(customer_id=sale.customer_id, transaction_type='SALE',
+                                          description=sale_desc, debit=sale.total_amount, credit=0,
+                                          note=sale.note or '')
+
+        # Payment + PAYMENT credit = amount paid
+        payment = Payment.objects.filter(reference=receipt, customer_id=sale.customer_id).first()
+        credit = CustomerLedger.objects.filter(customer_id=sale.customer_id, transaction_type='PAYMENT',
+                                               description=pay_desc)
+        if sale.amount_paid > 0 and sale.payment_method_id:
+            if payment:
+                payment.amount = sale.amount_paid
+                payment.payment_method_id = sale.payment_method_id
+                payment.save(update_fields=['amount', 'payment_method'])
+                if credit.exists():
+                    credit.update(credit=sale.amount_paid)
+                else:
+                    CustomerLedger.objects.create(customer_id=sale.customer_id, transaction_type='PAYMENT',
+                                                  description=pay_desc, debit=0, credit=sale.amount_paid,
+                                                  note=payment.note or '')
+            else:
+                # post_save signal creates the PAYMENT ledger credit
+                Payment.objects.create(customer_id=sale.customer_id, amount=sale.amount_paid,
+                                       payment_method_id=sale.payment_method_id, reference=receipt,
+                                       note=f"Payment for sale {receipt}")
+        else:
+            credit.delete()
+            Payment.objects.filter(reference=receipt, customer_id=sale.customer_id).delete()
+
+    # Cash flow recorded for the sale
+    CashFlow.objects.filter(reference=receipt, transaction_type='SALE').update(
+        amount=sale.total_amount, store=sale.store, payment_method=sale.payment_method)
+
+    for customer in Customer.objects.filter(pk__in=affected):
+        update_customer_balance(customer)
