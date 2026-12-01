@@ -944,21 +944,19 @@
                     stockInfo.unit_prices.forEach(unitPrice => {
                         const option = document.createElement('option');
                         option.value = unitPrice.unit_id;
-                        option.textContent = unitPrice.label || unitPrice.unit_name;
+                        option.textContent = unitPrice.unit_name;
                         option.dataset.price = unitPrice.price;
                         option.dataset.cf = unitPrice.conversion_factor;
                         unitSelect.appendChild(option);
                     });
                     
-                    // A unit can be listed with several prices: prefer the one matching the saved sale price
-                    const sameUnit = savedUnitId
-                        ? stockInfo.unit_prices.filter(up => String(up.unit_id) === String(savedUnitId))
-                        : [];
-                    const savedUnit = sameUnit.find(up => parseFloat(up.price) === parseFloat(savedSalePrice)) || sameUnit[0] || null;
+                    const savedUnit = savedUnitId
+                        ? stockInfo.unit_prices.find(up => String(up.unit_id) === String(savedUnitId))
+                        : null;
 
                     if (savedUnit) {
                         // 4a. Existing line: keep its saved unit and sale price
-                        unitSelect.selectedIndex = stockInfo.unit_prices.indexOf(savedUnit) + 1;  // +1: "Select Unit"
+                        unitSelect.value = savedUnit.unit_id;
                         if (unitPriceSpan) {
                             unitPriceSpan.textContent = formatNumber(savedUnit.price);
                         }

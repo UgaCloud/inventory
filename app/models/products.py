@@ -216,54 +216,11 @@ class ProductUnitPrice(models.Model):
     price = models.DecimalField(max_digits=10, decimal_places=0)
     
     class Meta:
-        unique_together = ('product', 'unit', 'price')
+        unique_together = ('product', 'unit')
         ordering = ['conversion_factor']  # Base unit should be first (CF=1)
 
     def __str__(self):
         return f"{self.product.name} - {self.unit.name} ({self.price}/-)"
-
-    @classmethod
-    def for_unit(cls, product, unit):
-        """
-        The price row for this product and unit. A unit may be listed with
-        several prices; they all share one conversion factor (see clean), so
-        any of them gives the conversion. Returns the lowest price, then the
-        oldest row. Raises DoesNotExist when the unit is not set up.
-        """
-        row = cls.objects.filter(product=product, unit=unit).order_by('price', 'id').first()
-        if row is None:
-            raise cls.DoesNotExist(f"No price set up for {product} in {unit}")
-        return row
-
-    @classmethod
-    def one_per_unit(cls, product):
-        """
-        One row per unit for this product, for screens that pick a unit but
-        not a price (purchases, transfers). Keeps the same row as for_unit
-        (lowest price, then oldest), ordered by conversion factor.
-        """
-        rows, seen = [], set()
-        for row in cls.objects.filter(product=product).select_related('unit').order_by('price', 'id'):
-            if row.unit_id not in seen:
-                seen.add(row.unit_id)
-                rows.append(row)
-        return sorted(rows, key=lambda r: (r.conversion_factor, r.id))
-
-    def conversion_factor_conflict(self):
-        """Another price row for the same product and unit with a different conversion factor, if any."""
-        if not self.product_id or not self.unit_id:
-            return None
-        return (ProductUnitPrice.objects.filter(product_id=self.product_id, unit_id=self.unit_id)
-                .exclude(pk=self.pk).exclude(conversion_factor=self.conversion_factor).first())
-
-    def clean(self):
-        super().clean()
-        other = self.conversion_factor_conflict()
-        if other:
-            raise ValidationError({'conversion_factor': (
-                f"{self.unit.name} already has a conversion factor of {other.conversion_factor} for this product. "
-                f"Every price for the same unit must use the same conversion factor."
-            )})
     
     # def clean(self):
     #     if self.conversion_factor <= 0:
@@ -283,12 +240,6 @@ class ProductUnitPrice(models.Model):
     def save(self, *args, **kwargs):
         if self.conversion_factor <= 0:
             raise ValidationError("Conversion factor must be greater than 0")
-        other = self.conversion_factor_conflict()
-        if other:
-            raise ValidationError(
-                f"{self.unit.name} already has a conversion factor of {other.conversion_factor} for "
-                f"{self.product.name}; every price for the same unit must use the same conversion factor."
-            )
         
         # REMOVED: single base unit enforcement
         # if self.conversion_factor == 1:

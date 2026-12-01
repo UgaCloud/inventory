@@ -728,7 +728,7 @@ class TransferRequestItem(models.Model):
         """Get the conversion factor for this product-unit combination"""
         try:
             from app.models.products import ProductUnitPrice
-            unit_price = ProductUnitPrice.for_unit(self.product, self.units)
+            unit_price = ProductUnitPrice.objects.get(product=self.product, unit=self.units)
             return unit_price.conversion_factor
         except ProductUnitPrice.DoesNotExist:
             # This should not happen if validation is working properly

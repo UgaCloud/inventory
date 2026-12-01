@@ -196,8 +196,7 @@ class SalesItemForm(ModelForm):
             try:
                 up = None
                 if unit:
-                    # A unit can have several prices; the floor is the lowest of them
-                    up = ProductUnitPrice.objects.filter(product=product, unit=unit).order_by('price').first()
+                    up = ProductUnitPrice.objects.filter(product=product, unit=unit).first()
                 if not up:
                     # fallback to product's first configured unit price
                     up = product.unit_prices.order_by('id').first()
