@@ -984,3 +984,45 @@ class CustomerLedgerDetailTests(TestCase):
 
         r = self.client.get(reverse('customer_ledger_list'))
         self.assertContains(r, reverse('customer_ledger_detail', args=[debit.pk]))
+
+
+class PurchasePdfExportTests(TestCase):
+    """The purchase PDF export uses the report page's filters (it used to
+    read only date_from/date_to and default to the current month)."""
+
+    setUp = PurchaseCostUnitTests.setUp
+    add = PurchaseCostUnitTests.add
+
+    def pdf_tables(self, query=''):
+        from unittest import mock
+        from reportlab.platypus import SimpleDocTemplate, Table
+        captured = []
+        orig = SimpleDocTemplate.build
+
+        def build(doc, flowables, *a, **k):
+            captured.extend(flowables)
+            return orig(doc, flowables, *a, **k)
+
+        with mock.patch.object(SimpleDocTemplate, 'build', build):
+            r = self.client.get(reverse('export_purchase_pdf') + query)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r['Content-Type'], 'application/pdf')
+        return [f._cellvalues for f in captured if isinstance(f, Table)]
+
+    def test_pdf_follows_page_filters(self):
+        self.add(self.carton, 2, 1000)
+        other = PurchaseOrder.objects.create(supplier=self.supplier, store=self.store,
+                                             status='PENDING', recorded_by='p')
+        PurchaseOrderItem.objects.create(order=other, product=self.p, unit=self.piece, quantity=5, unit_cost=90)
+        PurchaseOrder.objects.filter(pk=other.pk).update(purchase_date='2020-01-15')
+
+        summary = dict(self.pdf_tables()[0][1:])                      # no filter: all orders
+        self.assertEqual(summary['Total Purchase Orders'], '2')
+        summary = dict(self.pdf_tables('?daterange=2020-01-01 - 2020-01-31')[0][1:])
+        self.assertEqual(summary['Total Purchase Orders'], '1')
+        summary = dict(self.pdf_tables('?status=RECEIVED')[0][1:])
+        self.assertEqual(summary['Total Purchase Orders'], '1')
+
+    def test_report_page_pdf_links_to_server_export(self):
+        r = self.client.get(reverse('purchase_details'))
+        self.assertContains(r, reverse('export_purchase_pdf'))

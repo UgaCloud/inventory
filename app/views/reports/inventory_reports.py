@@ -1019,11 +1019,20 @@ def export_purchase_pdf(request):
     """Export comprehensive purchase report as PDF with black and white design"""
     try:
         # Get filter parameters
+        # Same filters as the Purchase Report page (purchase_details), which
+        # links here with its current query string. date_from/date_to are
+        # still accepted for direct links.
+        daterange = request.GET.get('daterange', '')
         date_from = request.GET.get('date_from')
         date_to = request.GET.get('date_to')
         store_id = request.GET.get('store')
         supplier_id = request.GET.get('supplier')
-        period = request.GET.get('period', 'Custom Range')
+        status_param = request.GET.get('status', '')
+        if daterange and not (date_from and date_to):
+            parts = [p.strip() for p in daterange.split(' - ')]
+            if len(parts) == 2:
+                date_from, date_to = parts
+        period = request.GET.get('period', 'Custom Range' if date_from and date_to else 'All')
         
         # Set up response - DIRECT TO RESPONSE (NO BUFFER)
         response = HttpResponse(content_type='application/pdf')
@@ -1031,17 +1040,20 @@ def export_purchase_pdf(request):
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         
         # Parse dates
+        # No (valid) range: all purchases, like the report page (this used to
+        # default to the current month, so the export ignored the page)
         today = timezone.now().date()
+        start_date = end_date = None
         if date_from and date_to:
             try:
                 start_date = date.fromisoformat(date_from)
                 end_date = date.fromisoformat(date_to)
-            except:
-                start_date = today.replace(day=1)
-                end_date = today
-        else:
-            start_date = today.replace(day=1)
-            end_date = today
+            except ValueError:
+                start_date = end_date = None
+        if not (start_date and end_date):
+            dates = PurchaseOrder.objects.aggregate(first=Min('purchase_date'), last=Max('purchase_date'))
+            start_date = dates['first'] or today
+            end_date = max(dates['last'] or today, today)
         
         # Create PDF directly with response
         doc = SimpleDocTemplate(response, pagesize=letter, 
@@ -1125,6 +1137,9 @@ def export_purchase_pdf(request):
         
         if supplier_id:
             purchase_qs = purchase_qs.filter(supplier_id=supplier_id)
+
+        if status_param:
+            purchase_qs = purchase_qs.filter(status__iexact=status_param)
         
         # Check if there's data
         if not purchase_qs.exists():
@@ -1581,9 +1596,8 @@ def export_purchase_pdf(request):
                     avg_order = staff['total_spent'] / staff['orders'] if staff['orders'] > 0 else Decimal('0')
                     
                     # Count unique suppliers for this staff
-                    suppliers_used = PurchaseOrder.objects.filter(
-                        recorded_by=staff['recorded_by'],
-                        purchase_date__range=[start_date, end_date]
+                    suppliers_used = purchase_qs.filter(
+                        recorded_by=staff['recorded_by']
                     ).values('supplier').distinct().count()
                     
                     staff_data.append([

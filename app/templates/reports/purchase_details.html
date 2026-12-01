@@ -1442,14 +1442,18 @@ function refreshReport() {
 }
 
 function exportReport(format) {
+    if (format === 'pdf') {
+        // Server-side PDF report with the filters currently applied on this
+        // page (the table's own PDF button needs pdfmake, which isn't loaded)
+        window.location.href = "{% url 'export_purchase_pdf' %}" + window.location.search;
+        return;
+    }
     try {
         var table = $('#purchaseTable').DataTable();
         if (format === 'csv') {
             table.button('.buttons-csv').trigger();
         } else if (format === 'excel') {
             table.button('.buttons-excel').trigger();
-        } else if (format === 'pdf') {
-            table.button('.buttons-pdf').trigger();
         }
     } catch (e) {
         console.log('Export error:', e);
