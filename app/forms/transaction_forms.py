@@ -180,12 +180,21 @@ class SalesItemForm(ModelForm):
             }),
         }
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Older screens/API posts don't send a level: treat them as Retail
+        self.fields['price_level'].required = False
+
+    def clean_price_level(self):
+        return self.cleaned_data.get('price_level') or 'RETAIL'
+
     def clean(self):
         cleaned_data = super().clean()
         quantity = cleaned_data.get('quantity')
         sale_price = cleaned_data.get('sale_price')
         product = cleaned_data.get('product')
         unit = cleaned_data.get('unit')
+        price_level = cleaned_data.get('price_level') or 'RETAIL'
         if quantity is not None and quantity <= 0:
             raise forms.ValidationError("Quantity must be greater than zero.")
         if sale_price is not None and sale_price < 0:
@@ -196,7 +205,11 @@ class SalesItemForm(ModelForm):
             try:
                 up = None
                 if unit:
-                    up = ProductUnitPrice.objects.filter(product=product, unit=unit).first()
+                    # the price of the level this line is sold at (Retail if that level isn't set up)
+                    try:
+                        up = ProductUnitPrice.for_unit(product, unit, price_level)
+                    except ProductUnitPrice.DoesNotExist:
+                        up = None
                 if not up:
                     # fallback to product's first configured unit price
                     up = product.unit_prices.order_by('id').first()

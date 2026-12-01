@@ -1256,3 +1256,89 @@ class DashboardChartTests(TestCase):
         html = self.client.get('/').content.decode()
         for fake in ['+22%', '-22%', '5.5K', '3.5K', '[5500, 3500]', '>2021<']:
             self.assertNotIn(fake, html)
+
+
+class PriceLevelTests(TestCase):
+    """Retail / Wholesale price levels on product unit prices and sale lines."""
+
+    setUp = SaleStockUnitConversionTests.setUp          # Sugar: Piece 100 (CF 1), Carton 1000 (CF 10), stock 100 in Alpha
+    sale_post = SaleStockUnitConversionTests.sale_post
+    line = SaleStockUnitConversionTests.line
+
+    def wholesale_carton(self, price=900, cf=10):
+        return ProductUnitPrice.objects.create(product=self.p, unit=self.carton, conversion_factor=cf,
+                                               price=price, price_level='WHOLESALE')
+
+    def test_defaults_to_retail_and_one_row_per_level(self):
+        from django.db import IntegrityError, transaction
+        self.assertEqual(ProductUnitPrice.objects.get(product=self.p, unit=self.carton).price_level, 'RETAIL')
+        self.wholesale_carton()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            self.wholesale_carton(price=800)
+
+    def test_levels_must_share_conversion_factor(self):
+        from django.core.exceptions import ValidationError
+        from app.forms.product_forms import ProductUnitPriceForm
+        with self.assertRaises(ValidationError):
+            self.wholesale_carton(cf=12)
+        form = ProductUnitPriceForm({'product': self.p.pk, 'unit': self.carton.pk, 'conversion_factor': 12,
+                                     'price': 900, 'price_level': 'WHOLESALE'})
+        self.assertFalse(form.is_valid())
+        self.assertIn('conversion_factor', form.errors)
+
+    def test_lookups_use_retail_unless_asked(self):
+        from app.utils.utils import convert_to_base_units
+        self.wholesale_carton()
+        self.assertEqual(ProductUnitPrice.for_unit(self.p, self.carton).price, 1000)
+        self.assertEqual(ProductUnitPrice.for_unit(self.p, self.carton, 'WHOLESALE').price, 900)
+        self.assertEqual(ProductUnitPrice.for_unit(self.p, self.piece, 'WHOLESALE').price, 100)  # falls back to Retail
+        self.assertEqual(convert_to_base_units(self.p, self.carton, 3), 30)
+        self.assertEqual(self.p.unit_prices.filter(conversion_factor=10).first().price_level, 'RETAIL')
+
+    def test_transfer_from_request_and_unit_lists(self):
+        from app.models.transactions import TransferRequestItem
+        self.wholesale_carton()
+        tr = TransferRequest.objects.create(requested_by=self.user, from_store=self.a, to_store=self.b, status='approved')
+        TransferRequestItem.objects.create(transfer_request=tr, product=self.p, quantity=2, units=self.carton)
+        r = self.client.post(reverse('create_transfer_from_request', args=[tr.pk]), HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(StockTransferItem.objects.get(stock_transfer__transfer_request=tr).base_quantity, 20)
+        units = self.client.get(reverse('product_units', args=[self.p.pk])).json()['units']
+        self.assertEqual([u['unit_name'] for u in units], ['Piece', 'Carton'])     # purchases/transfers: once each
+        sale_units = self.client.get(reverse('product_stock_info', args=[self.p.pk]), {'store_id': self.a.pk}).json()['unit_prices']
+        self.assertEqual([u['label'] for u in sale_units], ['Piece', 'Carton - Retail', 'Carton - Wholesale'])
+
+    def test_sale_at_wholesale_records_the_level(self):
+        self.wholesale_carton()
+        r = self.client.post(reverse('record_sale'), self.sale_post(
+            [self.line(self.carton, 2, sale_price=900, price_level='WHOLESALE')], 1800))
+        self.assertEqual(r.status_code, 302)
+        item = SalesItem.objects.latest('id')
+        self.assertEqual((item.price_level, item.sale_price, item.base_quantity), ('WHOLESALE', 900, 20))
+
+    def test_retail_line_cannot_use_the_wholesale_price(self):
+        self.wholesale_carton()
+        n = Sales.objects.count()
+        self.client.post(reverse('record_sale'), self.sale_post(
+            [self.line(self.carton, 2, sale_price=900, price_level='RETAIL')], 1800))
+        self.assertEqual(Sales.objects.count(), n)        # below the Retail floor of 1000
+
+    def test_sale_without_level_is_retail(self):
+        self.client.post(reverse('record_sale'), self.sale_post([self.line(self.carton, 1)], 1000))
+        self.assertEqual(SalesItem.objects.latest('id').price_level, 'RETAIL')
+
+    def test_bulk_upload_with_price_level(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self.p.sku = 'SUG'; self.p.save()
+        csv_file = SimpleUploadedFile('p.csv', b'product_sku,unit,conversion_factor,price,price_level\n'
+                                               b'SUG,Carton,10,1100,Retail\nSUG,Carton,10,950,Wholesale\n')
+        self.client.post(reverse('bulk_add_product_unit_prices'), {'csv_file': csv_file})
+        rows = dict(ProductUnitPrice.objects.filter(product=self.p, unit=self.carton).values_list('price_level', 'price'))
+        self.assertEqual(rows, {'RETAIL': 1100, 'WHOLESALE': 950})
+
+    def test_edit_unit_price_keeps_level(self):
+        w = self.wholesale_carton()
+        self.client.post(reverse('edit_product_unit_price_page', args=[w.pk]),
+                         {'unit': self.carton.pk, 'price': 850, 'conversion_factor': 10, 'price_level': 'WHOLESALE'})
+        w.refresh_from_db()
+        self.assertEqual((w.price, w.price_level), (850, 'WHOLESALE'))

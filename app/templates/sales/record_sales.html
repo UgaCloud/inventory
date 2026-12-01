@@ -106,6 +106,7 @@
                                             {% endfor %}
                                         </select>
                                         {{ form.id }}
+                                        <input type="hidden" name="items-{{ forloop.counter0 }}-price_level" class="price-level-input" id="id_items-{{ forloop.counter0 }}-price_level" value="{{ form.price_level.value|default:'RETAIL' }}">
                                     </td>
                                     <td style="vertical-align: middle;">
                                         <select name="items-{{ forloop.counter0 }}-unit" class="form-control select2 unit-select" id="id_items-{{ forloop.counter0 }}-unit" style="width: 100%;">
@@ -944,19 +945,25 @@
                     stockInfo.unit_prices.forEach(unitPrice => {
                         const option = document.createElement('option');
                         option.value = unitPrice.unit_id;
-                        option.textContent = unitPrice.unit_name;
+                        option.textContent = unitPrice.label || unitPrice.unit_name;
                         option.dataset.price = unitPrice.price;
+                        option.dataset.level = unitPrice.price_level || 'RETAIL';
                         option.dataset.cf = unitPrice.conversion_factor;
                         unitSelect.appendChild(option);
                     });
                     
-                    const savedUnit = savedUnitId
-                        ? stockInfo.unit_prices.find(up => String(up.unit_id) === String(savedUnitId))
-                        : null;
+                    // A unit can have a Retail and a Wholesale price: reselect the saved level
+                    const levelInput = row.querySelector('.price-level-input');
+                    const savedLevel = levelInput ? levelInput.value : 'RETAIL';
+                    const sameUnit = savedUnitId
+                        ? stockInfo.unit_prices.filter(up => String(up.unit_id) === String(savedUnitId))
+                        : [];
+                    const savedUnit = sameUnit.find(up => up.price_level === savedLevel) || sameUnit[0] || null;
 
                     if (savedUnit) {
-                        // 4a. Existing line: keep its saved unit and sale price
-                        unitSelect.value = savedUnit.unit_id;
+                        // 4a. Existing line: keep its saved unit, level and sale price
+                        unitSelect.selectedIndex = stockInfo.unit_prices.indexOf(savedUnit) + 1;  // +1: "Select Unit"
+                        if (levelInput) levelInput.value = savedUnit.price_level || 'RETAIL';
                         if (unitPriceSpan) {
                             unitPriceSpan.textContent = formatNumber(savedUnit.price);
                         }
@@ -965,7 +972,9 @@
                         }
                     } else if (stockInfo.unit_prices.length > 0) {
                         // 4. Auto-select First Unit
-                        unitSelect.value = stockInfo.unit_prices[0].unit_id;
+                        unitSelect.selectedIndex = 1;
+                        const firstLevelInput = row.querySelector('.price-level-input');
+                        if (firstLevelInput) firstLevelInput.value = stockInfo.unit_prices[0].price_level || 'RETAIL';
                         
                         // 5. Update Unit Price Display
                         if (unitPriceSpan) {
@@ -1014,6 +1023,9 @@
             const salePriceInput = row.querySelector('.price-input');
             const unitPriceSpan = row.querySelector('.unit-price');
             
+            const levelInput = row.querySelector('.price-level-input');
+            if (levelInput) levelInput.value = (selectedOption && selectedOption.dataset.level) || 'RETAIL';
+
             if (selectedOption && selectedOption.dataset.price) {
                 const unitPrice = parseFloat(selectedOption.dataset.price);
                 
@@ -1114,6 +1126,7 @@
                         {% endfor %}
                     </select>
                     <input type="hidden" name="items-${index}-id" id="id_items-${index}-id">
+                    <input type="hidden" name="items-${index}-price_level" class="price-level-input" id="id_items-${index}-price_level" value="RETAIL">
                 </td>
                 <td style="vertical-align: middle;">
                     <select name="items-${index}-unit" class="form-control select2 unit-select" id="id_items-${index}-unit" style="width: 100%;">

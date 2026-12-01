@@ -44,6 +44,7 @@
                     <th>#</th>
                     <th>Unit</th>
                     <th>Price</th>
+                    <th>Price Level</th>
                     <th>Conversion Factor</th>
                     <th class="no-sort">Actions</th>
                 </tr>
@@ -64,11 +65,12 @@
                         </div>												
                     </td>							
                     <td>UGX {{ unit_price.price|intcomma }}</td>
+                    <td><span class="badge {% if unit_price.price_level == 'WHOLESALE' %}bg-info{% else %}bg-secondary{% endif %}">{{ unit_price.get_price_level_display }}</span></td>
                     <td>{{ unit_price.conversion_factor }}</td>
                     <td class="action-table-data">
                         <div class="edit-delete-action">
                             <a class="me-2 edit-icon p-2" href="javascript:void(0);" 
-                               onclick="editUnit({{ unit_price.id }}, '{{ unit_price.unit.id }}', {{ unit_price.price }}, {{ unit_price.conversion_factor }})" 
+                               onclick="editUnit({{ unit_price.id }}, '{{ unit_price.unit.id }}', {{ unit_price.price }}, {{ unit_price.conversion_factor }}, '{{ unit_price.price_level }}')" 
                                title="Edit Unit">
                                 <i data-feather="edit" class="feather-edit"></i>
                             </a>
@@ -164,6 +166,15 @@
                                         <small class="form-text text-muted">How many base units this unit contains</small>
                                     </div>
                                 </div>
+                                <div class="col-lg-6">
+                                    <div class="form-group">
+                                        <label class="form-label">Price Level <span class="text-danger">*</span></label>
+                                        <select id="edit-price-level" name="price_level" class="form-control" required>
+                                            <option value="RETAIL">Retail</option>
+                                            <option value="WHOLESALE">Wholesale</option>
+                                        </select>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                         <div class="modal-footer">
@@ -250,7 +261,7 @@
 let deleteUnitId = null;
 
 // Edit unit function
-function editUnit(unitId, unitIdValue, price, conversionFactor) {
+function editUnit(unitId, unitIdValue, price, conversionFactor, priceLevel) {
     // Set form action URL
     document.getElementById('edit-unit-form').action = `/edit_product_unit_price/${unitId}/`;
     
@@ -259,6 +270,7 @@ function editUnit(unitId, unitIdValue, price, conversionFactor) {
     document.getElementById('edit-unit-name').value = unitIdValue;
     document.getElementById('edit-price').value = price;
     document.getElementById('edit-conversion-factor').value = conversionFactor;
+    document.getElementById('edit-price-level').value = priceLevel || 'RETAIL';
     
     // Show modal
     const editModal = new bootstrap.Modal(document.getElementById('edit-unit'));

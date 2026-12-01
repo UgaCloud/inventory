@@ -355,6 +355,9 @@ class SalesItem(models.Model):
     quantity = models.PositiveIntegerField()  # UI quantity
     base_quantity = models.PositiveIntegerField(default=0, editable=False)  # BASE UNITS
     sale_price = models.DecimalField(max_digits=10, decimal_places=0)
+    # Which of the unit's price levels this line was sold at
+    price_level = models.CharField(max_length=10, choices=[('RETAIL', 'Retail'), ('WHOLESALE', 'Wholesale')],
+                                   default='RETAIL')
     is_cancelled = models.BooleanField(default=False)
 
     class Meta:
@@ -728,7 +731,7 @@ class TransferRequestItem(models.Model):
         """Get the conversion factor for this product-unit combination"""
         try:
             from app.models.products import ProductUnitPrice
-            unit_price = ProductUnitPrice.objects.get(product=self.product, unit=self.units)
+            unit_price = ProductUnitPrice.for_unit(self.product, self.units)
             return unit_price.conversion_factor
         except ProductUnitPrice.DoesNotExist:
             # This should not happen if validation is working properly

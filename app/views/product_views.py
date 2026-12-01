@@ -586,6 +586,7 @@ def bulk_add_product_unit_prices_view(request):
       - unit (unit of measure name)
       - conversion_factor (optional, defaults to 1.0)
       - price (required)
+      - price_level (optional: Retail or Wholesale, defaults to Retail)
 
     Creates ProductUnitPrice records when product and unit are found. Skips rows with missing/invalid data.
     """
@@ -607,6 +608,7 @@ def bulk_add_product_unit_prices_view(request):
             unit_name = get_row_val(['unit', 'unit_name'])
             conv_raw = get_row_val(['conversion_factor', 'conversion'])
             price_raw = get_row_val(['price', 'unit_price'])
+            level_raw = (get_row_val(['price_level', 'level']) or 'RETAIL').upper()
 
             # Resolve product
             product = None
@@ -634,12 +636,16 @@ def bulk_add_product_unit_prices_view(request):
             if not product or not unit or price is None:
                 errors.append({'row': row, 'reason': 'missing product/unit/price'})
                 continue
+            if level_raw not in (ProductUnitPrice.RETAIL, ProductUnitPrice.WHOLESALE):
+                errors.append({'row': row, 'reason': 'price_level must be Retail or Wholesale'})
+                continue
 
             # Create or update ProductUnitPrice
             try:
                 pup, created_flag = ProductUnitPrice.objects.update_or_create(
                     product=product,
                     unit=unit,
+                    price_level=level_raw,
                     defaults={'conversion_factor': conversion_factor, 'price': price}
                 )
                 if created_flag:
@@ -661,8 +667,9 @@ def download_product_unit_price_template_view(request):
     response = HttpResponse(content_type='text/csv')
     response['Content-Disposition'] = 'attachment; filename="product_unit_price_template.csv"'
     writer = csv.writer(response)
-    writer.writerow(['product_sku', 'unit', 'conversion_factor', 'price'])
-    writer.writerow(['PRD-0001', 'Kilogram', '1.0', '3500'])
+    writer.writerow(['product_sku', 'unit', 'conversion_factor', 'price', 'price_level'])
+    writer.writerow(['PRD-0001', 'Kilogram', '1.0', '3500', 'Retail'])
+    writer.writerow(['PRD-0001', 'Kilogram', '1.0', '3200', 'Wholesale'])
     return response
 
 @login_required

@@ -586,10 +586,16 @@ def get_product_stock_info(request, product_id):
         
         # Get unit prices with conversion factors
         unit_prices = []
-        for up in product.unit_prices.all().order_by('conversion_factor'):
+        rows = list(product.unit_prices.select_related('unit'))  # by CF, Retail before Wholesale
+        two_levels = {r.unit_id for r in rows if r.price_level != 'RETAIL'} & {r.unit_id for r in rows if r.price_level == 'RETAIL'}
+        for up in rows:
             unit_prices.append({
                 'unit_id': up.unit.id,
                 'unit_name': up.unit.name,
+                # "Carton" when it has one price; "Carton - Retail" / "Carton - Wholesale" when it has both
+                'label': (f"{up.unit.name} - {up.get_price_level_display()}"
+                          if up.unit_id in two_levels or up.price_level != 'RETAIL' else up.unit.name),
+                'price_level': up.price_level,
                 'abbreviation': up.unit.abbreviation,
                 'price': str(up.price),
                 'conversion_factor': up.conversion_factor
@@ -838,10 +844,16 @@ def get_product_details(request, product_id):
         
         # Get all unit prices
         unit_prices = []
-        for up in product.unit_prices.all().order_by('conversion_factor'):
+        rows = list(product.unit_prices.select_related('unit'))  # by CF, Retail before Wholesale
+        two_levels = {r.unit_id for r in rows if r.price_level != 'RETAIL'} & {r.unit_id for r in rows if r.price_level == 'RETAIL'}
+        for up in rows:
             unit_prices.append({
                 'unit_id': up.unit.id,
                 'unit_name': up.unit.name,
+                # "Carton" when it has one price; "Carton - Retail" / "Carton - Wholesale" when it has both
+                'label': (f"{up.unit.name} - {up.get_price_level_display()}"
+                          if up.unit_id in two_levels or up.price_level != 'RETAIL' else up.unit.name),
+                'price_level': up.price_level,
                 'abbreviation': up.unit.abbreviation,
                 'price': str(up.price),
                 'conversion_factor': up.conversion_factor

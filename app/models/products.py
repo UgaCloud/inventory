@@ -210,17 +210,68 @@ class Product(models.Model):
 
 
 class ProductUnitPrice(models.Model):
+    RETAIL = 'RETAIL'
+    WHOLESALE = 'WHOLESALE'
+    PRICE_LEVEL_CHOICES = [(RETAIL, 'Retail'), (WHOLESALE, 'Wholesale')]
+
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="unit_prices")
     unit = models.ForeignKey(UnitOfMeasure, on_delete=models.CASCADE)
     conversion_factor = models.DecimalField(max_digits=10, decimal_places=0, default=1)
     price = models.DecimalField(max_digits=10, decimal_places=0)
-    
+    # Each unit has a Retail price and may also have a Wholesale price.
+    # Retail is the product's standard price (e.g. the base price).
+    price_level = models.CharField(max_length=10, choices=PRICE_LEVEL_CHOICES, default=RETAIL)
+
     class Meta:
-        unique_together = ('product', 'unit')
-        ordering = ['conversion_factor']  # Base unit should be first (CF=1)
+        unique_together = ('product', 'unit', 'price_level')
+        # Base unit (CF=1) first; within a unit Retail sorts before Wholesale,
+        # so .first() on a product/unit/base-unit query returns the Retail row
+        ordering = ['conversion_factor', 'price_level']
 
     def __str__(self):
-        return f"{self.product.name} - {self.unit.name} ({self.price}/-)"
+        level = f", {self.get_price_level_display()}" if self.price_level != self.RETAIL else ""
+        return f"{self.product.name} - {self.unit.name} ({self.price}/-{level})"
+
+    @classmethod
+    def for_unit(cls, product, unit, price_level=None):
+        """
+        The price row for this product and unit: the requested level if set
+        up, otherwise Retail (or whichever level exists). Both levels of a
+        unit share one conversion factor, so either gives the conversion.
+        Raises DoesNotExist when the unit is not set up for the product.
+        """
+        rows = cls.objects.filter(product=product, unit=unit)
+        row = (rows.filter(price_level=price_level).first() if price_level else None) or rows.first()
+        if row is None:
+            raise cls.DoesNotExist(f"No price set up for {product} in {unit}")
+        return row
+
+    @classmethod
+    def one_per_unit(cls, product):
+        """One row per unit (the Retail one where it exists), for screens that
+        pick a unit but not a price level (purchases, transfers)."""
+        rows, seen = [], set()
+        for row in cls.objects.filter(product=product).select_related('unit'):
+            if row.unit_id not in seen:
+                seen.add(row.unit_id)
+                rows.append(row)
+        return rows
+
+    def conversion_factor_conflict(self):
+        """The other level of this unit, if it uses a different conversion factor."""
+        if not self.product_id or not self.unit_id:
+            return None
+        return (ProductUnitPrice.objects.filter(product_id=self.product_id, unit_id=self.unit_id)
+                .exclude(pk=self.pk).exclude(conversion_factor=self.conversion_factor).first())
+
+    def clean(self):
+        super().clean()
+        other = self.conversion_factor_conflict()
+        if other:
+            raise ValidationError({'conversion_factor': (
+                f"The {other.get_price_level_display()} price of {self.unit.name} uses a conversion factor of "
+                f"{other.conversion_factor}. Retail and Wholesale prices of a unit must use the same conversion factor."
+            )})
     
     # def clean(self):
     #     if self.conversion_factor <= 0:
@@ -240,6 +291,12 @@ class ProductUnitPrice(models.Model):
     def save(self, *args, **kwargs):
         if self.conversion_factor <= 0:
             raise ValidationError("Conversion factor must be greater than 0")
+        other = self.conversion_factor_conflict()
+        if other:
+            raise ValidationError(
+                f"The {other.get_price_level_display()} price of {self.unit.name} for {self.product.name} uses a "
+                f"conversion factor of {other.conversion_factor}; both levels must use the same conversion factor."
+            )
         
         # REMOVED: single base unit enforcement
         # if self.conversion_factor == 1:

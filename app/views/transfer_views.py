@@ -164,7 +164,7 @@ def stock_transfer_detail(request, transfer_id):
                 'requested': f"{item.quantity} {item.units.name if item.units else ''}",
                 'base_units': item.base_quantity,
                 'base_unit_name': base_unit.unit.name if base_unit else "base units",
-                'conversion': f"1 {item.units.name if item.units else ''} = {item.product.unit_prices.get(unit=item.units).conversion_factor if item.units else 1} {base_unit.unit.name if base_unit else 'base units'}"
+                'conversion': f"1 {item.units.name if item.units else ''} = {ProductUnitPrice.for_unit(item.product, item.units).conversion_factor if item.units else 1} {base_unit.unit.name if base_unit else 'base units'}"
             })
         except:
             items_with_conversion.append({
@@ -649,7 +649,7 @@ def create_transfer_request(request):
                 
                 base_qty_needed = convert_to_base_units(product, unit, item['quantity'])
                 
-                cf_log = f"QTY × CF: {item['quantity']} × {product.unit_prices.get(unit=unit).conversion_factor} = {base_qty_needed} base units"
+                cf_log = f"QTY × CF: {item['quantity']} × {ProductUnitPrice.for_unit(product, unit).conversion_factor} = {base_qty_needed} base units"
                 conversion_logs.append({
                     'item': i+1,
                     'product': product.name,
@@ -676,7 +676,7 @@ def create_transfer_request(request):
                     errors.append(
                         f"Item {i+1} ({product.name}):\n"
                         f"  Requested: {item['quantity']} {unit.name}\n"
-                        f"  Conversion: 1 {unit.name} = {product.unit_prices.get(unit=unit).conversion_factor} {base_unit_name}\n"
+                        f"  Conversion: 1 {unit.name} = {ProductUnitPrice.for_unit(product, unit).conversion_factor} {base_unit_name}\n"
                         f"  Base Units Needed: {base_qty_needed} {base_unit_name}\n"
                         f"  Available: {available_stock} {base_unit_name}\n"
                         f"  Shortage: {base_qty_needed - available_stock} {base_unit_name}\n"
@@ -797,7 +797,7 @@ def update_transfer_request(request, request_id):
                 
                 base_qty_needed = convert_to_base_units(product, unit, item['quantity'])
                 
-                cf_log = f"QTY × CF: {item['quantity']} × {product.unit_prices.get(unit=unit).conversion_factor} = {base_qty_needed}"
+                cf_log = f"QTY × CF: {item['quantity']} × {ProductUnitPrice.for_unit(product, unit).conversion_factor} = {base_qty_needed}"
                 conversion_logs.append({
                     'item': i+1,
                     'product': product.name,
@@ -1074,7 +1074,7 @@ def create_stock_transfer(request):
                     for item in tr.items.all():
                         items_data.append({
                             'product_id': item.product.id,
-                            'units_id': item.product.unit_prices.get(unit=item.units).id,
+                            'units_id': ProductUnitPrice.for_unit(item.product, item.units).id,
                             'quantity': item.quantity,
                             'notes': item.notes
                         })
@@ -1101,7 +1101,7 @@ def create_stock_transfer(request):
                     
                     base_qty_needed = convert_to_base_units(product, unit, item['quantity'])
                     
-                    cf = product.unit_prices.get(unit=unit).conversion_factor
+                    cf = ProductUnitPrice.for_unit(product, unit).conversion_factor
                     conversion_logs.append(
                         f"{product.name}: {item['quantity']} {unit.name} × {cf} = {base_qty_needed} base units"
                     )
@@ -1194,7 +1194,7 @@ def create_stock_transfer(request):
 def get_product_units(request, product_id):
     try:
         product = Product.objects.get(pk=product_id)
-        units = product.unit_prices.select_related('unit').all()
+        units = ProductUnitPrice.one_per_unit(product)  # each unit once (Retail row)
         
         units_data = []
         for u in units:
@@ -1340,7 +1340,7 @@ def transfer_request_json(request, request_id):
                 'product_id': item.product.id,
                 'product_name': item.product.name,
                 'quantity': item.quantity,
-                'units_id': item.product.unit_prices.get(unit=item.units).id,
+                'units_id': ProductUnitPrice.for_unit(item.product, item.units).id,
                 'unit_name': item.units.name,
                 'notes': item.notes,
                 'base_quantity': item.base_quantity,
@@ -1406,10 +1406,7 @@ def create_transfer_from_request(request, request_id):
             
             for request_item in tr.items.all():
                 try:
-                    unit_price = ProductUnitPrice.objects.get(
-                        product=request_item.product,
-                        unit=request_item.units
-                    )
+                    unit_price = ProductUnitPrice.for_unit(request_item.product, request_item.units)
                     conversion_factor = unit_price.conversion_factor
                 except ProductUnitPrice.DoesNotExist:
                     conversion_factor = 1
