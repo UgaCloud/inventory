@@ -828,7 +828,8 @@ def update_transfer_request(request, request_id):
 def pending_transfer_requests_for_approval(request):
     """Show pending transfer requests for approval"""
     pending_requests = TransferRequest.objects.filter(status='pending').order_by('-request_date')
-    return render(request, 'stock/pending_transfer_requests.html', {'pending_requests': pending_requests})
+    # Template lives in transfers/ and iterates `requests`
+    return render(request, 'transfers/pending_transfer_requests.html', {'requests': pending_requests})
 
 # Purchase Order Functions
 @login_required

@@ -816,3 +816,15 @@ class ModuleAccessTests(TestCase):
     def test_superuser_is_not_restricted(self):
         self.client.force_login(User.objects.create_superuser('boss', 'b@example.com', 'pw'))
         self.assertEqual(self.client.get(reverse('users_list_page')).status_code, 200)
+
+
+class PendingApprovalPageTests(TestCase):
+    def test_manage_requisitions_page_lists_pending_requests(self):
+        user = User.objects.create_superuser('ap', 'ap@example.com', 'pw')
+        self.client.force_login(user)
+        a = StoreLocation.objects.create(name='Alpha')
+        b = StoreLocation.objects.create(name='Beta')
+        req = TransferRequest.objects.create(from_store=a, to_store=b, requested_by=user, status='pending')
+        r = self.client.get(reverse('transfer_request_for_approval'))
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, reverse('approve_transfer_request', args=[req.id]))
