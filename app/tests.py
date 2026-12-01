@@ -752,3 +752,33 @@ class StockAdjustmentTests(TestCase):
             a.apply()
         self.assertEqual(self.stock(), 60)
         self.assertFalse(StockAdjustment.objects.filter(status='applied').exists())
+
+
+class ModelPropertyTests(TestCase):
+    """Properties that used to raise on every saved object."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser('mp', 'mp@example.com', 'pw')
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.carton = UnitOfMeasure.objects.create(name='Carton', abbreviation='ctn')
+        self.p = Product.objects.create(name='Sugar')
+        ProductUnitPrice.objects.create(product=self.p, unit=self.piece, conversion_factor=1, price=100)
+        ProductUnitPrice.objects.create(product=self.p, unit=self.carton, conversion_factor=10, price=1000)
+        self.a = StoreLocation.objects.create(name='Alpha')
+        self.b = StoreLocation.objects.create(name='Beta')
+        Inventory.objects.create(product=self.p, store=self.a, quantity_in_stock=100)
+        self.batch = InventoryBatch.objects.create(product=self.p, store=self.a, quantity=100,
+                                                   remaining_quantity=100, unit_cost=50)
+        InventoryBatch.objects.create(product=self.p, store=self.b, quantity=5,
+                                      remaining_quantity=5, unit_cost=7)
+
+    def test_total_sales_quantity_in_base_units_without_cancelled(self):
+        sale = Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=2100, balance=2100)
+        SalesItem.objects.create(order=sale, product=self.p, unit=self.carton, quantity=2, sale_price=1000)
+        SalesItem.objects.create(order=sale, product=self.p, unit=self.piece, quantity=1, sale_price=100)
+        self.assertEqual(self.p.total_sales_quantity, 21)
+        SalesItem.objects.filter(unit=self.piece).update(is_cancelled=True)
+        self.assertEqual(self.p.total_sales_quantity, 20)
+
+    def test_batch_total_inventory_value_is_its_store(self):
+        self.assertEqual(self.batch.total_inventory_value, 5000)

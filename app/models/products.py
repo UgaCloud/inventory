@@ -155,7 +155,11 @@ class Product(models.Model):
     @property
     def total_sales_quantity(self):
         """Total sales quantity IN BASE UNITS"""
-        return sum(item.base_quantity for item in self.salesorderitem_set.all())  # FIXED: base_quantity
+        # SalesItem has no related_name (there is no salesorderitem_set);
+        # cancelled lines returned their stock, so they don't count.
+        from app.models.transactions import SalesItem
+        return SalesItem.objects.filter(product=self, is_cancelled=False).aggregate(
+            total=Sum('base_quantity'))['total'] or 0
 
     @property
     def total_purchase_quantity(self):

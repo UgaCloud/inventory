@@ -172,8 +172,9 @@ class InventoryBatch(models.Model):
 
     @property
     def total_inventory_value(self):
+        """Value of all remaining batches in this batch's store."""
         return (
-            InventoryBatch.objects.filter(store=self)
+            InventoryBatch.objects.filter(store=self.store)
             .annotate(value=F('remaining_quantity') * F('unit_cost'))
             .aggregate(total=Sum('value'))['total']
             or 0
