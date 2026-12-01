@@ -1256,3 +1256,73 @@ class DashboardChartTests(TestCase):
         html = self.client.get('/').content.decode()
         for fake in ['+22%', '-22%', '5.5K', '3.5K', '[5500, 3500]', '>2021<']:
             self.assertNotIn(fake, html)
+
+
+class MultiplePricesPerUnitTests(TestCase):
+    """A unit can be listed more than once for a product with different prices."""
+
+    setUp = TransferRequestFlowTests.setUp
+    approved_request = TransferRequestFlowTests.approved_request
+    xhr_post = TransferRequestFlowTests.xhr_post
+
+    def add_wholesale_carton(self, price=900):
+        return ProductUnitPrice.objects.create(product=self.p, unit=self.carton, conversion_factor=10, price=price)
+
+    def test_same_unit_different_price_allowed_same_price_rejected(self):
+        from django.db import IntegrityError, transaction
+        self.add_wholesale_carton()
+        self.assertEqual(ProductUnitPrice.objects.filter(product=self.p, unit=self.carton).count(), 2)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            ProductUnitPrice.objects.create(product=self.p, unit=self.carton, conversion_factor=10, price=900)
+
+    def test_prices_for_one_unit_must_share_conversion_factor(self):
+        from django.core.exceptions import ValidationError
+        from app.forms.product_forms import ProductUnitPriceForm
+        with self.assertRaises(ValidationError):
+            ProductUnitPrice.objects.create(product=self.p, unit=self.carton, conversion_factor=12, price=900)
+        form = ProductUnitPriceForm({'product': self.p.pk, 'unit': self.carton.pk, 'conversion_factor': 12, 'price': 900})
+        self.assertFalse(form.is_valid())
+        self.assertIn('conversion_factor', form.errors)
+
+    def test_lookups_by_unit_work_with_two_prices(self):
+        from app.utils.utils import convert_to_base_units, convert_from_base_units
+        self.add_wholesale_carton()
+        self.assertEqual(ProductUnitPrice.for_unit(self.p, self.carton).price, 900)   # lowest
+        self.assertEqual(convert_to_base_units(self.p, self.carton, 3), 30)
+        self.assertEqual(convert_from_base_units(self.p, self.carton, 30), 3)
+        with self.assertRaises(ProductUnitPrice.DoesNotExist):
+            ProductUnitPrice.for_unit(self.p, UnitOfMeasure.objects.create(name='Box', abbreviation='bx'))
+
+    def test_transfer_from_request_with_two_carton_prices(self):
+        self.add_wholesale_carton()
+        tr = self.approved_request(cartons=2)
+        self.assertEqual(tr.items.get().conversion_factor, 10)
+        r = self.xhr_post(reverse('create_transfer_from_request', args=[tr.pk]))
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(StockTransferItem.objects.get(stock_transfer__transfer_request=tr).base_quantity, 20)
+
+    def test_purchase_and_transfer_unit_list_shows_each_unit_once(self):
+        self.add_wholesale_carton()
+        data = self.client.get(reverse('product_units', args=[self.p.pk])).json()
+        self.assertEqual([u['unit_name'] for u in data['units']], ['Piece', 'Carton'])
+
+    def test_sale_unit_list_shows_both_prices(self):
+        self.add_wholesale_carton()
+        data = self.client.get(reverse('product_stock_info', args=[self.p.pk]), {'store_id': self.a.pk}).json()
+        labels = [u['label'] for u in data['unit_prices']]
+        self.assertEqual(labels, ['Piece', 'Carton @ 900', 'Carton @ 1,000'])
+
+    def test_sale_at_the_lower_price_is_accepted(self):
+        from app.forms.transaction_forms import SalesItemForm
+        self.add_wholesale_carton()
+        ok = SalesItemForm({'product': self.p.pk, 'unit': self.carton.pk, 'quantity': 1, 'sale_price': 900})
+        low = SalesItemForm({'product': self.p.pk, 'unit': self.carton.pk, 'quantity': 1, 'sale_price': 800})
+        self.assertNotIn('__all__', ok.errors if not ok.is_valid() else {})
+        self.assertFalse(low.is_valid())
+
+    def test_bulk_upload_adds_a_new_price_for_an_existing_unit(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self.p.sku = 'SUG'; self.p.save()
+        csv_file = SimpleUploadedFile('p.csv', b'product_sku,unit,conversion_factor,price\nSUG,Carton,10,900\nSUG,Carton,10,1000\n')
+        self.client.post(reverse('bulk_add_product_unit_prices'), {'csv_file': csv_file})
+        self.assertEqual(sorted(ProductUnitPrice.objects.filter(product=self.p, unit=self.carton).values_list('price', flat=True)), [900, 1000])

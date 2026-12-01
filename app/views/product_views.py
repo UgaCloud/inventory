@@ -637,10 +637,13 @@ def bulk_add_product_unit_prices_view(request):
 
             # Create or update ProductUnitPrice
             try:
+                # A unit can have several prices: an existing unit+price row is
+                # updated, a new price for the unit adds another row
                 pup, created_flag = ProductUnitPrice.objects.update_or_create(
                     product=product,
                     unit=unit,
-                    defaults={'conversion_factor': conversion_factor, 'price': price}
+                    price=price,
+                    defaults={'conversion_factor': conversion_factor}
                 )
                 if created_flag:
                     created += 1

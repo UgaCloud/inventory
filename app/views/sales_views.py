@@ -586,10 +586,15 @@ def get_product_stock_info(request, product_id):
         
         # Get unit prices with conversion factors
         unit_prices = []
-        for up in product.unit_prices.all().order_by('conversion_factor'):
+        rows = list(product.unit_prices.select_related('unit').order_by('conversion_factor', 'price', 'id'))
+        repeated = {u for u in (r.unit_id for r in rows) if sum(1 for r in rows if r.unit_id == u) > 1}
+        for up in rows:
             unit_prices.append({
+                'id': up.id,
                 'unit_id': up.unit.id,
                 'unit_name': up.unit.name,
+                # a unit listed with several prices shows its price so they can be told apart
+                'label': f"{up.unit.name} @ {up.price:,.0f}" if up.unit_id in repeated else up.unit.name,
                 'abbreviation': up.unit.abbreviation,
                 'price': str(up.price),
                 'conversion_factor': up.conversion_factor
@@ -838,10 +843,15 @@ def get_product_details(request, product_id):
         
         # Get all unit prices
         unit_prices = []
-        for up in product.unit_prices.all().order_by('conversion_factor'):
+        rows = list(product.unit_prices.select_related('unit').order_by('conversion_factor', 'price', 'id'))
+        repeated = {u for u in (r.unit_id for r in rows) if sum(1 for r in rows if r.unit_id == u) > 1}
+        for up in rows:
             unit_prices.append({
+                'id': up.id,
                 'unit_id': up.unit.id,
                 'unit_name': up.unit.name,
+                # a unit listed with several prices shows its price so they can be told apart
+                'label': f"{up.unit.name} @ {up.price:,.0f}" if up.unit_id in repeated else up.unit.name,
                 'abbreviation': up.unit.abbreviation,
                 'price': str(up.price),
                 'conversion_factor': up.conversion_factor

@@ -122,7 +122,7 @@ def get_product_stock_transfer_info(request):
             
             # Get ALL units available for this product with conversion factors
             units_data = []
-            for unit_price in product.unit_prices.all():
+            for unit_price in ProductUnitPrice.one_per_unit(product):  # each unit once
                 units_data.append({
                     'id': unit_price.unit.id,
                     'name': unit_price.unit.name,
@@ -532,10 +532,7 @@ def direct_stock_transfer_create(request):
                             
                             # Get conversion factor for this product-unit combination
                             try:
-                                product_unit = ProductUnitPrice.objects.get(
-                                    product=product,
-                                    unit=unit
-                                )
+                                product_unit = ProductUnitPrice.for_unit(product, unit)
                                 conversion_factor = Decimal(product_unit.conversion_factor)
                             except ProductUnitPrice.DoesNotExist:
                                 # No conversion factor defined, assume it's base unit
@@ -972,7 +969,7 @@ def get_purchase_order_api(request, order_id):
             if item.product:
                 try:
                     # Get all units available for this product through unit_prices
-                    for unit_price in item.product.unit_prices.select_related('unit').all():
+                    for unit_price in ProductUnitPrice.one_per_unit(item.product):  # each unit once
                         product_units.append({
                             'unit_id': unit_price.unit.id,
                             'unit_name': unit_price.unit.name,
@@ -1202,10 +1199,7 @@ def create_purchase_order_item(request, order_id):
             # Handle conversion factor if needed (purchase orders might need it too)
             try:
                 # Get conversion factor for this product-unit combination
-                product_unit = ProductUnitPrice.objects.get(
-                    product=item.product,
-                    unit=item.unit
-                )
+                product_unit = ProductUnitPrice.for_unit(item.product, item.unit)
                 # Note: PurchaseOrderItem doesn't have base_quantity field yet
                 # You might want to add it similar to TransferRequestItem
             except ProductUnitPrice.DoesNotExist:
