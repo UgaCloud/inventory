@@ -216,7 +216,7 @@ class ProductUnitPrice(models.Model):
     price = models.DecimalField(max_digits=10, decimal_places=0)
     
     class Meta:
-        unique_together = ('product', 'unit')
+        unique_together = ('product', 'unit', 'price')
         ordering = ['conversion_factor']  # Base unit should be first (CF=1)
 
     def __str__(self):
