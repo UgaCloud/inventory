@@ -367,8 +367,8 @@
                         </div>
                         <form method="post" action="{% url 'add_products_page' %}" id="add-product-form">
                             {% csrf_token %}
-                            <div class="modal-body">
-                                {{ form|crispy }}
+                            <div class="modal-body product-modal-body">
+                                {% include 'products/_product_form_fields.html' with f=form %}
                             </div>
                             <div class="modal-footer">
                                 <button type="button" class="btn me-2 btn-secondary fs-13 fw-medium p-2 px-3 shadow-none" data-bs-dismiss="modal">Cancel</button>
@@ -396,8 +396,8 @@
                         <form method="post" action="" id="edit-product-form"
                               data-url-template="{% url 'edit_product_page' 0 %}">
                             {% csrf_token %}
-                            <div class="modal-body">
-                                {{ edit_form|crispy }}
+                            <div class="modal-body product-modal-body">
+                                {% include 'products/_product_form_fields.html' with f=edit_form %}
                             </div>
                             <div class="modal-footer">
                                 <button type="button" class="btn me-2 btn-secondary fs-13 fw-medium p-2 px-3 shadow-none" data-bs-dismiss="modal">Cancel</button>
@@ -444,6 +444,14 @@
         </div>
     </div>
 
+<style>
+    /* Keep the add/edit product modals within the screen: the body scrolls,
+       the title and the Cancel/Save buttons stay visible */
+    .product-modal-body { max-height: calc(100vh - 220px); overflow-y: auto; }
+    .product-modal-body textarea { min-height: 0; }
+    /* the theme gives .content a page-height min-height; not wanted in a modal */
+    #add-product .content, #edit-product-modal .content { min-height: 0; }
+</style>
 <script>
 // Global variables
 let allProducts = {{ products_json|safe }};

@@ -1,4 +1,4 @@
-from django.forms import forms, ModelForm, HiddenInput, Select
+from django.forms import forms, ModelForm, HiddenInput, Select, Textarea
 from app.models.products import Product, Category, UnitOfMeasure, ProductUnitPrice, Inventory, StoreLocation
 
 class UnitOfMeasureForm(ModelForm):
@@ -16,6 +16,7 @@ class ProductForm(ModelForm):
                 'class': 'select2',
                 'style': 'width:100%'
             }),
+            'description': Textarea(attrs={'rows': 3}),
         }
 
 class CategoryForm(ModelForm):
