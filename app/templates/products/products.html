@@ -381,23 +381,23 @@
         </div>
     </div>
 
-    <!-- Edit Product Modals -->
-    {% for product_data in products %}
-    <div class="modal fade" id="edit-product-modal-{{ product_data.product.id }}" tabindex="-1" aria-hidden="true">
+    <!-- Edit Product Modal: one shared modal, filled from allProducts when opened -->
+    <div class="modal fade" id="edit-product-modal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered modal-lg">
             <div class="modal-content">
                 <div class="page-wrapper-new p-0">
                     <div class="content">
                         <div class="modal-header">
                             <div class="page-title">
-                                <h4>Edit Product - {{ product_data.product.name }}</h4>
+                                <h4>Edit Product - <span id="edit-product-title"></span></h4>
                             </div>
                             <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                         </div>
-                        <form method="post" action="{% url 'edit_product_page' product_data.product.id %}">
+                        <form method="post" action="" id="edit-product-form"
+                              data-url-template="{% url 'edit_product_page' 0 %}">
                             {% csrf_token %}
                             <div class="modal-body">
-                                {{ product_data.edit_form|crispy }}
+                                {{ edit_form|crispy }}
                             </div>
                             <div class="modal-footer">
                                 <button type="button" class="btn me-2 btn-secondary fs-13 fw-medium p-2 px-3 shadow-none" data-bs-dismiss="modal">Cancel</button>
@@ -409,7 +409,6 @@
             </div>
         </div>
     </div>
-    {% endfor %}
 
     <!-- Bulk Upload Product Modal -->
     <div class="modal fade" id="bulk-upload-product-modal">
@@ -448,6 +447,34 @@
 <script>
 // Global variables
 let allProducts = {{ products_json|safe }};
+
+// Fill the shared edit modal with the product whose edit icon was clicked
+document.addEventListener('DOMContentLoaded', function () {
+    const modal = document.getElementById('edit-product-modal');
+    if (!modal) return;
+    modal.addEventListener('show.bs.modal', function (event) {
+        const trigger = event.relatedTarget;
+        const id = trigger ? parseInt(trigger.getAttribute('data-product-id'), 10) : NaN;
+        const product = allProducts.find(p => p.id === id);
+        if (!product) return;
+        const form = document.getElementById('edit-product-form');
+        form.action = form.dataset.urlTemplate.replace(/\/0(\/?)$/, '/' + id + '$1');
+        document.getElementById('edit-product-title').textContent = product.name;
+        const set = (name, value) => {
+            const el = form.querySelector('#edit_' + name);
+            if (el) el.value = value == null ? '' : value;
+        };
+        set('name', product.name);
+        set('sku', product.sku);
+        set('brand', product.brand);
+        set('description', product.description);
+        set('barcode', product.barcode);
+        set('category', product.category_id);
+        const active = form.querySelector('#edit_is_active');
+        if (active) active.checked = !!product.is_active;
+        if (window.jQuery) jQuery(form.querySelector('#edit_category')).trigger('change');  // select2
+    });
+});
 let currentPage = 1;
 let itemsPerPage = 25;
 let filteredProducts = [];
@@ -622,7 +649,8 @@ function renderTableRows(products) {
                        href="#" 
                        title="Edit"
                        data-bs-toggle="modal" 
-                       data-bs-target="#edit-product-modal-${product.id}">
+                       data-bs-target="#edit-product-modal"
+                       data-product-id="${product.id}">
                         <i data-feather="edit" class="feather-edit"></i>
                     </a>
                 </div>

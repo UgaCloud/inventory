@@ -25,25 +25,39 @@ import json
 
 
 
-@login_required
-def manage_product_view(request):
-    product_form = ProductForm()
+def products_page_context(request, form):
+    """
+    Context for products/products.html. The table is built client-side from
+    products_json, so everything is computed in a few queries: stock totals
+    as subqueries and unit prices prefetched (this used to cost ~5 queries
+    per product, plus one rendered edit form per product).
+    """
+    from django.db.models import OuterRef, Subquery, IntegerField, Prefetch
+    from django.db.models.functions import Coalesce
 
-    # Get all products with filtering support
-    products = Product.objects.select_related('category').all().order_by('id')
-    
+    physical = (Inventory.objects.filter(product=OuterRef('pk'))
+                .values('product').annotate(total=Sum('quantity_in_stock')).values('total'))
+    committed = (StockTransferItem.objects
+                 .filter(product=OuterRef('pk'), stock_transfer__status__in=['pending', 'in_transit'])
+                 .values('product').annotate(total=Sum('base_quantity')).values('total'))
+
+    products = (Product.objects.select_related('category')
+                .annotate(stock_physical=Coalesce(Subquery(physical, output_field=IntegerField()), 0),
+                          stock_committed=Coalesce(Subquery(committed, output_field=IntegerField()), 0))
+                .prefetch_related(Prefetch('unit_prices', to_attr='ordered_unit_prices',
+                                           queryset=ProductUnitPrice.objects.select_related('unit').order_by('id')))
+                .order_by('id'))
+
     # Apply filters from query parameters
     category_id = request.GET.get('category')
     brand_filter = request.GET.get('brand')
     search_query = request.GET.get('search', '').strip()
     status_filter = request.GET.get('status')
-    
+
     if category_id:
         products = products.filter(category_id=category_id)
-    
     if brand_filter:
         products = products.filter(brand__iexact=brand_filter)
-    
     if search_query:
         products = products.filter(
             Q(name__icontains=search_query) |
@@ -51,81 +65,57 @@ def manage_product_view(request):
             Q(brand__icontains=search_query) |
             Q(description__icontains=search_query)
         )
-    
     if status_filter == 'active':
         products = products.filter(is_active=True)
     elif status_filter == 'inactive':
         products = products.filter(is_active=False)
-    
-    # Get all categories for dropdown
-    categories = Category.objects.all()
-    
-    # Get all unique brands for dropdown
+
     brands = Product.objects.exclude(
         brand__isnull=True
     ).exclude(
         brand=''
     ).values_list('brand', flat=True).distinct().order_by('brand')
-    
-    # Create edit forms for each product
-    edit_forms = {}
-    
-    # Process ALL products (no pagination - we'll do client-side pagination)
-    enhanced_products = []
-    products_list = list(products)  # Convert to list for processing
-    
-    for product in products_list:
-        total_committed_stock = StockTransferItem.objects.filter(
-            product=product,
-            stock_transfer__status__in=['pending', 'in_transit']
-        ).aggregate(committed=Sum('base_quantity'))['committed'] or 0
-        
-        total_physical_stock = sum(inv.quantity_in_stock for inv in product.inventories.all())
-        total_available_stock = total_physical_stock - total_committed_stock
-        
-        # Create edit form for each product
-        edit_forms[product.id] = ProductForm(instance=product)
-        
-        enhanced_products.append({
-            'product': product,
-            'total_physical_stock': total_physical_stock,
-            'total_committed_stock': total_committed_stock,
-            'total_available_stock': max(0, total_available_stock),
-            'edit_form': edit_forms[product.id],
-        })
-    
-    # Convert to JSON for client-side
+
     products_json = []
-    for item in enhanced_products:
-        product = item['product']
+    for product in products:
+        # Same as Product.default_unit / default_price: the first unit price by id
+        first_price = product.ordered_unit_prices[0] if product.ordered_unit_prices else None
         products_json.append({
             'id': product.id,
             'name': product.name,
             'sku': product.sku or '',
             'brand': product.brand or '',
+            'description': product.description or '',
+            'barcode': product.barcode or '',
             'is_active': product.is_active,
-            'default_price': float(product.default_price) if product.default_price else 0,
-            'default_unit': str(product.default_unit) if product.default_unit else '',
+            'default_price': float(first_price.price) if first_price and first_price.price else 0,
+            'default_unit': str(first_price.unit) if first_price else 'Piece',
             'category_name': product.category.name if product.category else None,
-            'category_id': product.category.id if product.category else None,
-            'total_available_stock': item['total_available_stock'],
-            'unit_count': 0,  # You can calculate this if needed
-            'total_physical_stock': item['total_physical_stock'],
-            'total_committed_stock': item['total_committed_stock']
+            'category_id': product.category_id,
+            'total_available_stock': max(0, product.stock_physical - product.stock_committed),
+            'unit_count': 0,  # badge not shown (unchanged)
+            'total_physical_stock': product.stock_physical,
+            'total_committed_stock': product.stock_committed,
         })
-    
-    context = {
-        'form': product_form,
-        'products': enhanced_products,  # For edit modals
-        'products_json': json.dumps(products_json),  # For client-side pagination
-        'categories': categories,
+
+    return {
+        'form': form,
+        # One shared edit modal, filled in by JavaScript from products_json.
+        # auto_id keeps its field ids apart from the add form's.
+        'edit_form': ProductForm(auto_id='edit_%s'),
+        'products_json': json.dumps(products_json),
+        'categories': Category.objects.all(),
         'brands': brands,
         'selected_category': category_id,
         'selected_brand': brand_filter,
         'search_query': search_query,
         'selected_status': status_filter,
     }
-    return render(request, 'products/products.html', context)
+
+
+@login_required
+def manage_product_view(request):
+    return render(request, 'products/products.html', products_page_context(request, ProductForm()))
 
 @login_required
 def add_product_view(request):
@@ -139,36 +129,9 @@ def add_product_view(request):
             messages.error(request, 'Please correct the errors below.')
     else:
         form = ProductForm()
-    
+
     # If there are errors, return to the products page with the form
-    products = get_all_products()
-    categories = get_all_categories()
-    
-    enhanced_products = []
-    for product in products:
-        total_committed_stock = StockTransferItem.objects.filter(
-            product=product,
-            stock_transfer__status__in=['pending', 'in_transit']
-        ).aggregate(committed=Sum('base_quantity'))['committed'] or 0
-        
-        total_physical_stock = sum(inv.quantity_in_stock for inv in product.inventories.all())
-        total_available_stock = max(0, total_physical_stock - total_committed_stock)
-        
-        enhanced_products.append({
-            'product': product,
-            'total_physical_stock': total_physical_stock,
-            'total_committed_stock': total_committed_stock,
-            'total_available_stock': total_available_stock,
-        })
-
-    context = {
-        'form': form,  # Pass the form with errors
-        'products': enhanced_products,
-        'categories': categories,
-        'is_admin': request.user.is_staff or request.user.is_superuser,
-    }
-    return render(request, 'products/products.html', context)
-
+    return render(request, 'products/products.html', products_page_context(request, form))
 
 @login_required
 def edit_product_view(request, product_id):

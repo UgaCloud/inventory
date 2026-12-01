@@ -1113,3 +1113,47 @@ class ExpenseFormTests(TestCase):
         r = self.client.get(reverse('expense_list'))
         self.assertNotContains(r, 'name="related_cashflow"')
         self.assertContains(r, reverse('add_expense_page'))
+
+
+class ProductsPagePerformanceTests(TestCase):
+    """The products page must not do per-product queries or render a form per product."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser('pp', 'pp@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.store = StoreLocation.objects.create(name='Main')
+
+    def make_products(self, n, start=0):
+        for i in range(start, start + n):
+            p = Product.objects.create(name=f'P{i}', sku=f'SKU{i}')
+            ProductUnitPrice.objects.create(product=p, unit=self.piece, conversion_factor=1, price=100 + i)
+            Inventory.objects.create(product=p, store=self.store, quantity_in_stock=10)
+
+    def count_queries(self):
+        from django.test.utils import CaptureQueriesContext
+        from django.db import connection
+        with CaptureQueriesContext(connection) as ctx:
+            r = self.client.get(reverse('products_page'))
+        self.assertEqual(r.status_code, 200)
+        return len(ctx.captured_queries), r
+
+    def test_query_count_does_not_grow_with_products(self):
+        self.make_products(3)
+        self.count_queries()                     # warm-up: session/settings caching
+        few, _ = self.count_queries()
+        self.make_products(30, start=3)
+        many, r = self.count_queries()
+        self.assertEqual(few, many)
+        self.assertContains(r, 'id="edit-product-modal"', count=1)   # one shared edit modal
+
+    def test_page_data_and_edit_still_work(self):
+        self.make_products(1)
+        p = Product.objects.get()
+        _, r = self.count_queries()
+        data = json.loads(r.context['products_json'])
+        self.assertEqual((data[0]['total_physical_stock'], data[0]['default_price']), (10, 100))
+        r = self.client.post(reverse('edit_product_page', args=[p.pk]),
+                             {'name': 'Renamed', 'sku': p.sku, 'is_active': 'on'})
+        p.refresh_from_db()
+        self.assertEqual(p.name, 'Renamed')
