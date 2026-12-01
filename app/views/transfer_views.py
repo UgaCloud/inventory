@@ -305,51 +305,53 @@ def direct_stock_transfer_create(request):
 
         if stock_form.is_valid() and item_formset.is_valid():
             try:
+                # Everything, including the checks that can reject the
+                # transfer, runs inside one transaction: raising rolls back
+                # the transfer and any lines already saved. (The checks used
+                # to run after the block had committed, leaving a partial
+                # transfer behind an error message.)
                 with transaction.atomic():
                     stock_transfer = stock_form.save(commit=False)
                     stock_transfer.created_by = request.user
                     stock_transfer.transfer_date = timezone.now()
                     stock_transfer.save()
 
-                    items_created = 0
-                    validation_errors = []
-
+                    from app.utils.utils import convert_to_base_units
+                    lines = []
                     for form in item_formset:
-                        if form.is_valid() and form.cleaned_data and not form.cleaned_data.get('DELETE'):
-                            product = form.cleaned_data.get('product')
-                            quantity = form.cleaned_data.get('quantity')
+                        cd = form.cleaned_data if form.is_valid() else None
+                        if not cd or cd.get('DELETE') or not cd.get('product') or not cd.get('quantity'):
+                            continue
+                        product, units = cd['product'], cd.get('units')
+                        # Stock is held in base units: compare in base units
+                        base = int(convert_to_base_units(product, units, cd['quantity'])) if units else cd['quantity']
+                        lines.append((form, product, base))
 
-                            if not product or not quantity:
-                                continue
+                    if not lines:
+                        raise ValidationError('At least one valid item must be added to create a transfer.')
 
-                            transfer_item = form.save(commit=False)
-                            transfer_item.stock_transfer = stock_transfer
-                            
-                            try:
-                                inventory = Inventory.objects.get(product=product, store=stock_transfer.from_store)
-                                available_stock = inventory.quantity_in_stock
-                            except Inventory.DoesNotExist:
-                                available_stock = 0
+                    # Several lines of one product draw on the same stock
+                    wanted = {}
+                    for _, product, base in lines:
+                        wanted[product] = wanted.get(product, 0) + base
+                    validation_errors = []
+                    for product, base in wanted.items():
+                        inventory = Inventory.objects.filter(product=product, store=stock_transfer.from_store).first()
+                        available_stock = inventory.quantity_in_stock if inventory else 0
+                        if base > available_stock:
+                            validation_errors.append(
+                                f'Insufficient stock for {product.name}: '
+                                f'Available: {available_stock}, Requested: {base} (base units)'
+                            )
+                    if validation_errors:
+                        raise ValidationError(validation_errors)
 
-                            if quantity > available_stock:
-                                validation_errors.append(
-                                    f'Insufficient stock for {product.name}: '
-                                    f'Available: {available_stock}, Requested: {quantity}'
-                                )
-                                continue
+                    for form, _, _ in lines:
+                        transfer_item = form.save(commit=False)
+                        transfer_item.stock_transfer = stock_transfer
+                        transfer_item.save()
+                    items_created = len(lines)
 
-                            try:
-                                transfer_item.save()
-                                items_created += 1
-                            except Exception as e:
-                                validation_errors.append(f'Error saving item: {str(e)}')
-            
-                if validation_errors:
-                    raise ValidationError('\n'.join(validation_errors))
-                
-                if items_created == 0:
-                    raise ValidationError('At least one valid item must be added to create a transfer.')
-                
                 messages.success(
                     request, 
                     f'Direct stock transfer #ST{stock_transfer.id:04d} created successfully with {items_created} item(s).'
@@ -357,7 +359,8 @@ def direct_stock_transfer_create(request):
                 return redirect('stock_transfer_list')
                     
             except ValidationError as e:
-                messages.error(request, str(e))
+                for msg in e.messages:
+                    messages.error(request, msg)
             except Exception as e:
                 messages.error(request, f'Error creating transfer: {str(e)}')
                 

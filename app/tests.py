@@ -133,6 +133,44 @@ class StockIntegrityRegressionTests(TestCase):
         self.assertEqual(self.stock(self.a), 100)
 
 
+class DirectTransferCreateTests(TestCase):
+    """Item 15: a rejected direct transfer saves nothing; checks are in base units."""
+
+    setUp = StockIntegrityRegressionTests.setUp
+    stock = StockIntegrityRegressionTests.stock
+
+    def post(self, *lines):
+        data = {'from_store': self.a.pk, 'to_store': self.b.pk, 'status': 'pending', 'note': '',
+                'items-TOTAL_FORMS': str(len(lines)), 'items-INITIAL_FORMS': '0',
+                'items-MIN_NUM_FORMS': '0', 'items-MAX_NUM_FORMS': '1000'}
+        for i, line in enumerate(lines):
+            unit, qty = line[0], line[1]
+            product = line[2] if len(line) > 2 else self.p
+            data.update({f'items-{i}-product': product.pk, f'items-{i}-units': unit.pk,
+                         f'items-{i}-quantity': qty})
+        return self.client.post(reverse('direct_stock_transfer_create'), data)
+
+    def test_valid_transfer_is_created(self):
+        self.post((self.carton, 3))
+        t = StockTransfer.objects.get()
+        self.assertEqual(t.items.get().base_quantity, 30)
+
+    def test_cartons_checked_in_base_units(self):
+        self.post((self.carton, 11))                      # 110 pieces > 100
+        self.assertFalse(StockTransfer.objects.exists())
+
+    def test_rejected_transfer_saves_nothing(self):
+        # Line 1 is fine, line 2 is short. Line 1 and the transfer used to be
+        # saved anyway, behind the "Insufficient stock" error message.
+        oil = Product.objects.create(name='Oil')
+        ProductUnitPrice.objects.create(product=oil, unit=self.piece, conversion_factor=1, price=10)
+        Inventory.objects.create(product=oil, store=self.a, quantity_in_stock=5)
+        self.post((self.piece, 60), (self.piece, 10, oil))
+        self.assertFalse(StockTransfer.objects.exists())
+        self.assertFalse(StockTransferItem.objects.exists())
+        self.assertEqual(self.stock(self.a), 100)
+
+
 class SaleStockUnitConversionTests(TestCase):
     """Sales stock checks and committed stock must compare in BASE units."""
 
