@@ -883,3 +883,19 @@ class ReportBaseUnitTests(TestCase):
         self.add(self.piece, 10, 80)                        # 10 pieces for 800
         cost = purchase_cost_per_base_unit(PurchaseOrderItem.objects.filter(product=self.p))
         self.assertEqual(cost.quantize(Decimal('0.01')), Decimal('93.33'))   # 2800 / 30, was avg(1000, 80)
+
+
+class PurchaseExportTests(TestCase):
+    """CSV/Excel purchase exports crashed on every period (date().date())
+    and on Q4 (month 13)."""
+
+    setUp = PurchaseCostUnitTests.setUp
+    add = PurchaseCostUnitTests.add
+
+    def test_exports_work_for_each_period_type(self):
+        self.add(self.carton, 2, 1000)
+        for name in ('export_purchase_csv', 'export_purchase_excel'):
+            for q in ('', '?report_type=monthly&period=2025-12', '?report_type=quarterly&period=2025-Q4',
+                      '?report_type=yearly&period=2025'):
+                with self.subTest(name=name, q=q):
+                    self.assertEqual(self.client.get(reverse(name) + q).status_code, 200)

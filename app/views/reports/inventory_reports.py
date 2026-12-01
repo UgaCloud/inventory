@@ -704,11 +704,11 @@ def export_purchase_csv(request):
             year, month = map(int, period.split('-'))
         else:
             year, month = today.year, today.month
-        start_date = date(year, month, 1).date()
+        start_date = date(year, month, 1)
         if month == 12:
-            end_date = date(year + 1, 1, 1).date() - timedelta(days=1)
+            end_date = date(year + 1, 1, 1) - timedelta(days=1)
         else:
-            end_date = date(year, month + 1, 1).date() - timedelta(days=1)
+            end_date = date(year, month + 1, 1) - timedelta(days=1)
         period_label = start_date.strftime('%B %Y')
         
     elif report_type == 'quarterly':
@@ -720,11 +720,11 @@ def export_purchase_csv(request):
             year = today.year
             quarter = (today.month - 1) // 3 + 1
         start_month = (quarter - 1) * 3 + 1
-        start_date = date(year, start_month, 1).date()
-        if start_month + 2 <= 12:
-            end_date = date(year, start_month + 3, 1).date() - timedelta(days=1)
+        start_date = date(year, start_month, 1)
+        if start_month + 3 <= 12:
+            end_date = date(year, start_month + 3, 1) - timedelta(days=1)
         else:
-            end_date = date(year + 1, 1, 1).date() - timedelta(days=1)
+            end_date = date(year + 1, 1, 1) - timedelta(days=1)
         period_label = f"Q{quarter} {year}"
         
     else:  # yearly or custom
@@ -732,8 +732,8 @@ def export_purchase_csv(request):
             year = int(period)
         else:
             year = today.year
-        start_date = date(year, 1, 1).date()
-        end_date = date(year, 12, 31).date()
+        start_date = date(year, 1, 1)
+        end_date = date(year, 12, 31)
         period_label = str(year)
     
     # Write header information
@@ -814,11 +814,11 @@ def export_purchase_csv(request):
         # Get last 6 months including current
         for i in range(6, 0, -1):
             month_date = end_date - timedelta(days=30*i)
-            month_start = date(month_date.year, month_date.month, 1).date()
+            month_start = date(month_date.year, month_date.month, 1)
             if month_start.month == 12:
-                month_end = date(month_start.year + 1, 1, 1).date() - timedelta(days=1)
+                month_end = date(month_start.year + 1, 1, 1) - timedelta(days=1)
             else:
-                month_end = date(month_start.year, month_start.month + 1, 1).date() - timedelta(days=1)
+                month_end = date(month_start.year, month_start.month + 1, 1) - timedelta(days=1)
             
             month_orders = PurchaseOrder.objects.filter(
                 purchase_date__range=[month_start, month_end]
@@ -1649,11 +1649,11 @@ def export_purchase_excel(request):
             year, month = map(int, period.split('-'))
         else:
             year, month = today.year, today.month
-        start_date = date(year, month, 1).date()
+        start_date = date(year, month, 1)
         if month == 12:
-            end_date = date(year + 1, 1, 1).date() - timedelta(days=1)
+            end_date = date(year + 1, 1, 1) - timedelta(days=1)
         else:
-            end_date = date(year, month + 1, 1).date() - timedelta(days=1)
+            end_date = date(year, month + 1, 1) - timedelta(days=1)
         period_label = start_date.strftime('%B %Y')
         
     elif report_type == 'quarterly':
@@ -1665,11 +1665,11 @@ def export_purchase_excel(request):
             year = today.year
             quarter = (today.month - 1) // 3 + 1
         start_month = (quarter - 1) * 3 + 1
-        start_date = date(year, start_month, 1).date()
-        if start_month + 2 <= 12:
-            end_date = date(year, start_month + 3, 1).date() - timedelta(days=1)
+        start_date = date(year, start_month, 1)
+        if start_month + 3 <= 12:
+            end_date = date(year, start_month + 3, 1) - timedelta(days=1)
         else:
-            end_date = date(year + 1, 1, 1).date() - timedelta(days=1)
+            end_date = date(year + 1, 1, 1) - timedelta(days=1)
         period_label = f"Q{quarter} {year}"
         
     else:  # yearly or custom
@@ -1677,8 +1677,8 @@ def export_purchase_excel(request):
             year = int(period)
         else:
             year = today.year
-        start_date = date(year, 1, 1).date()
-        end_date = date(year, 12, 31).date()
+        start_date = date(year, 1, 1)
+        end_date = date(year, 12, 31)
         period_label = str(year)
     
     # Create Excel workbook
