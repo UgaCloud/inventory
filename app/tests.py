@@ -828,3 +828,35 @@ class PendingApprovalPageTests(TestCase):
         r = self.client.get(reverse('transfer_request_for_approval'))
         self.assertEqual(r.status_code, 200)
         self.assertContains(r, reverse('approve_transfer_request', args=[req.id]))
+
+
+class ReceiptNumberTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_superuser('rn', 'rn@example.com', 'pw')
+        self.store = StoreLocation.objects.create(name='Alpha')
+
+    def new_sale(self):
+        return Sales(store=self.store, recorded_by=self.user, total_amount=0, balance=0)
+
+    def test_numbers_increase_per_store_and_year(self):
+        a, b = self.new_sale(), self.new_sale()
+        a.save(); b.save()
+        self.assertEqual(int(b.receipt_no.split('-')[1]), int(a.receipt_no.split('-')[1]) + 1)
+
+    def test_collision_with_concurrent_sale_retries_with_next_number(self):
+        from unittest import mock
+        first = self.new_sale(); first.save()
+        real = Sales._next_receipt_no
+        calls = []
+
+        def stale_then_real(sale):
+            calls.append(1)
+            # first call returns the number the "other" sale just took
+            return first.receipt_no if len(calls) == 1 else real(sale)
+
+        with mock.patch.object(Sales, '_next_receipt_no', stale_then_real):
+            second = self.new_sale()
+            second.save()
+        self.assertEqual(len(calls), 2)
+        self.assertNotEqual(second.receipt_no, first.receipt_no)
+        self.assertEqual(Sales.objects.count(), 2)

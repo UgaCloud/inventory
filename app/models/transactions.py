@@ -1,5 +1,5 @@
 from django.db import models
-from django.db import transaction
+from django.db import transaction, IntegrityError
 from datetime import date, timedelta
 import re
 from django.db.models import F, Sum
@@ -226,36 +226,55 @@ class Sales(models.Model):
             return 'PARTIALLY_PAID'
         return 'PENDING'
 
+    def _next_receipt_no(self):
+        """Next free number for this store prefix and year, e.g. ALP2026-0007."""
+        current_year = date.today().year
+
+        if hasattr(self.store, 'code') and self.store.code:
+            store_prefix = self.store.code[:3].upper()
+        else:
+            store_prefix = self.store.name[:3].upper() if self.store.name else 'STR'
+
+        prefix = f"{store_prefix}{current_year}"
+
+        existing_receipts = Sales.objects.filter(
+            receipt_no__startswith=prefix
+        ).values_list('receipt_no', flat=True)
+
+        max_num = 0
+        for receipt in existing_receipts:
+            match = re.match(rf"{prefix}[-]?(\d+)", receipt)
+            if match:
+                num = int(match.group(1))
+                if num > max_num:
+                    max_num = num
+
+        return f"{prefix}-{max_num + 1:04d}"
+
+    RECEIPT_NO_ATTEMPTS = 5
+
     def save(self, *args, **kwargs):
-        # Auto-generate receipt number if not provided
-        if not self.receipt_no:
-            current_year = date.today().year
-
-            if hasattr(self.store, 'code') and self.store.code:
-                store_prefix = self.store.code[:3].upper()
-            else:
-                store_prefix = self.store.name[:3].upper() if self.store.name else 'STR'
-
-            prefix = f"{store_prefix}{current_year}"
-
-            existing_receipts = Sales.objects.filter(
-                receipt_no__startswith=prefix
-            ).values_list('receipt_no', flat=True)
-
-            max_num = 0
-            for receipt in existing_receipts:
-                match = re.match(rf"{prefix}[-]?(\d+)", receipt)
-                if match:
-                    num = int(match.group(1))
-                    if num > max_num:
-                        max_num = num
-
-            self.receipt_no = f"{prefix}-{max_num + 1:04d}"
-
         # derive status from stored values
         self.status = self.resolve_status()
 
-        super().save(*args, **kwargs)
+        if self.receipt_no:
+            super().save(*args, **kwargs)
+            return
+
+        # Two sales saved at the same moment can compute the same "next"
+        # number; the unique constraint rejects the second. Retry with a
+        # fresh number inside a savepoint instead of failing the sale.
+        for attempt in range(self.RECEIPT_NO_ATTEMPTS):
+            self.receipt_no = self._next_receipt_no()
+            try:
+                with transaction.atomic():
+                    super().save(*args, **kwargs)
+                return
+            except IntegrityError:
+                taken = Sales.objects.filter(receipt_no=self.receipt_no).exists()
+                self.receipt_no = ''
+                if not taken or attempt == self.RECEIPT_NO_ATTEMPTS - 1:
+                    raise
 
     def __str__(self):
         return f"SO-{self.receipt_no} ({self.customer.name if self.customer else 'Walk-in'})"
