@@ -9,9 +9,12 @@ class ExpenseCategoryForm(forms.ModelForm):
 class ExpenseForm(forms.ModelForm):
     class Meta:
         model = Expense
+        # related_cashflow is not editable: the expense signals create and
+        # keep its own CashFlow entry (and delete it with the expense), so
+        # pointing it at another entry would overwrite or delete that one.
         fields = [
-            'store', 'category', 'amount', 'description', 'reference', 'user',
-            'related_purchase', 'related_sale', 'related_cashflow', 'attachment'
+            'store', 'category', 'amount', 'payment_method', 'description', 'reference', 'user',
+            'related_purchase', 'related_sale', 'attachment'
         ]
         widgets = {
             'description': forms.Textarea(attrs={'rows': 2}),

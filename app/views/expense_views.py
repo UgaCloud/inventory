@@ -4,6 +4,7 @@ from django.urls import reverse
 from app.models.expense import Expense, ExpenseCategory
 from app.forms.expense_forms import ExpenseForm, ExpenseCategoryForm
 from django.contrib import messages
+from django.views.decorators.http import require_POST
 from app.selectors.expense_selectors import *
 
 @login_required
@@ -21,7 +22,7 @@ def expense_list_view(request):
     # Get expenses by category
     expenses_by_category = get_expenses_by_category(store, start_date, end_date) if store else get_expenses_by_category()
 
-    form = ExpenseForm()
+    form = ExpenseForm(initial={'user': request.user.username})
 
     context = {
         'expenses': expenses,
@@ -61,9 +62,11 @@ def add_expense_view(request):
         if form.is_valid():
             form.save()
             messages.success(request, 'Expense created successfully.')
-        return redirect(expense_list_view)
+            return redirect(expense_list_view)
+        # Show the errors instead of dropping them with a redirect
+        messages.error(request, 'The expense was not saved. Please correct the errors below.')
     else:
-        form = ExpenseForm()
+        form = ExpenseForm(initial={'user': request.user.username})
     return render(request, 'expenses/expense_form.html', {'form': form})
 
 @login_required
@@ -74,18 +77,20 @@ def expense_update_view(request, pk):
         if form.is_valid():
             form.save()
             messages.success(request, 'Expense updated successfully.')
-        return redirect(expense_detail_view, pk=expense.pk)
+            return redirect(expense_list_view)
+        messages.error(request, 'The expense was not saved. Please correct the errors below.')
     else:
         form = ExpenseForm(instance=expense)
     return render(request, 'expenses/expense_form.html', {'form': form, 'expense': expense})
 
 @login_required
+@require_POST
 def delete_expense_view(request, pk):
     expense = get_object_or_404(Expense, pk=pk)
-    
+
     expense.delete()
     messages.success(request, 'Expense deleted successfully.')
-    
+
     return redirect(expense_list_view)
 
 

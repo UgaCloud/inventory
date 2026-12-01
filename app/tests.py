@@ -1059,3 +1059,57 @@ class FinanceModuleTests(TestCase):
         r = self.client.get(reverse('index_page'))
         self.assertContains(r, reverse('cashflow_list'))
         self.assertContains(r, reverse('expense_list'))
+
+
+class ExpenseFormTests(TestCase):
+    def setUp(self):
+        from app.models.expense import ExpenseCategory
+        from app.models.finance import PaymentMethod
+        self.user = User.objects.create_superuser('ex', 'ex@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.store = StoreLocation.objects.create(name='Main')
+        self.fuel = ExpenseCategory.objects.create(name='Fuel')
+        self.cash = PaymentMethod.objects.create(name='Cash')
+
+    def data(self, **extra):
+        return {'store': self.store.pk, 'category': self.fuel.pk, 'amount': '5000',
+                'payment_method': self.cash.pk, 'description': 'Generator', 'user': 'ex', **extra}
+
+    def test_add_creates_expense_and_its_cash_flow(self):
+        from app.models.expense import Expense
+        r = self.client.post(reverse('add_expense_page'), self.data())
+        self.assertRedirects(r, reverse('expense_list'))
+        e = Expense.objects.get()
+        self.assertEqual(e.related_cashflow.amount, -5000)
+
+    def test_invalid_add_shows_errors_instead_of_redirecting(self):
+        from app.models.expense import Expense
+        r = self.client.post(reverse('add_expense_page'), self.data(amount='0'))
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, 'Amount must be greater than zero.')
+        self.assertFalse(Expense.objects.exists())
+
+    def test_edit_page_loads_and_saves(self):
+        from app.models.expense import Expense
+        self.client.post(reverse('add_expense_page'), self.data())
+        e = Expense.objects.get()
+        self.assertEqual(self.client.get(reverse('edit_expense_page', args=[e.pk])).status_code, 200)
+        r = self.client.post(reverse('edit_expense_page', args=[e.pk]), self.data(amount='7000'))
+        self.assertRedirects(r, reverse('expense_list'))
+        e.refresh_from_db()
+        self.assertEqual((e.amount, e.related_cashflow.amount), (7000, -7000))
+        self.assertEqual(self.client.get(reverse('expense_detail_page', args=[e.pk])).status_code, 200)
+
+    def test_delete_needs_post(self):
+        from app.models.expense import Expense
+        self.client.post(reverse('add_expense_page'), self.data())
+        e = Expense.objects.get()
+        self.assertEqual(self.client.get(reverse('delete_expense_page', args=[e.pk])).status_code, 405)
+        self.assertTrue(Expense.objects.exists())
+        self.client.post(reverse('delete_expense_page', args=[e.pk]))
+        self.assertFalse(Expense.objects.exists())
+
+    def test_form_does_not_offer_cash_flow_link(self):
+        r = self.client.get(reverse('expense_list'))
+        self.assertNotContains(r, 'name="related_cashflow"')
+        self.assertContains(r, reverse('add_expense_page'))
