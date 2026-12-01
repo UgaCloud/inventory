@@ -901,8 +901,8 @@ class PurchaseExportTests(TestCase):
                     self.assertEqual(self.client.get(reverse(name) + q).status_code, 200)
 
 
-class CreateMissingSalePaymentsTests(TestCase):
-    """create_missing_sale_payments: old paid customer sales with no Payment."""
+class RebuildCustomerLedgersTests(TestCase):
+    """rebuild_customer_ledgers: ledger = sales and payments, balance = what is owed."""
 
     setUp = SaleStockUnitConversionTests.setUp
     sale_post = SaleStockUnitConversionTests.sale_post
@@ -914,39 +914,46 @@ class CreateMissingSalePaymentsTests(TestCase):
         from io import StringIO
         from django.core.management import call_command
         out = StringIO()
-        call_command('create_missing_sale_payments', stdout=out)
+        call_command('rebuild_customer_ledgers', stdout=out)
         return out.getvalue()
 
-    def strip_finance(self, sale):
-        """Make a sale look like old data: no Payment, no ledger rows."""
+    def make_old_style(self, sale):
+        """Old data: at-sale Payment without reference, no SALE debit in the ledger."""
         from app.models.customers import CustomerLedger, Payment
-        Payment.objects.filter(reference=sale.receipt_no).delete()
-        CustomerLedger.objects.filter(description__contains=sale.receipt_no).delete()
+        Payment.objects.filter(reference=sale.receipt_no).update(reference=None)
+        CustomerLedger.objects.filter(transaction_type='SALE').delete()
 
-    def test_existing_old_style_credit_is_reused_not_doubled(self):
-        from app.models.customers import CustomerLedger, Payment
-        jane = self.customer()
-        sale = self.record([self.line(self.carton, 2)], total=2000, paid=2000, customer=jane)
-        self.strip_finance(sale)
-        CustomerLedger.objects.create(customer=jane, transaction_type='SALE',
-                                      description=f'Sale (Receipt: {sale.receipt_no})', debit=2000)
-        CustomerLedger.objects.create(customer=jane, transaction_type='PAYMENT',
-                                      description=f'Payment for sale (Receipt: {sale.receipt_no})', credit=2000)
-        self.run_cmd()
-        jane.refresh_from_db()
-        self.assertEqual(jane.balance, 0)
-        self.assertEqual(Payment.objects.get(reference=sale.receipt_no).amount, 2000)
-        self.assertEqual(CustomerLedger.objects.filter(customer=jane, transaction_type='PAYMENT').count(), 1)
-        self.assertIn('Created 0', self.run_cmd())          # second run changes nothing
-
-    def test_sale_without_ledger_rows_gets_debit_credit_and_payment(self):
+    def test_old_payment_is_linked_and_balance_is_what_is_owed(self):
         from app.models.customers import CustomerLedger, Payment
         jane = self.customer()
         sale = self.record([self.line(self.carton, 2)], total=2000, paid=1500, customer=jane)
-        self.strip_finance(sale)
+        self.make_old_style(sale)
         self.run_cmd()
         jane.refresh_from_db()
-        self.assertEqual(jane.balance, 500)                  # what is still owed
-        p = Payment.objects.get(reference=sale.receipt_no)
-        self.assertEqual((p.amount, p.payment_date.date()), (1500, sale.sale_date))
-        self.assertEqual(CustomerLedger.objects.filter(customer=jane).count(), 2)
+        self.assertEqual(jane.balance, 500)                                  # was -1500
+        self.assertEqual(Payment.objects.filter(customer=jane).count(), 1)   # linked, not duplicated
+        self.assertEqual(Payment.objects.get(customer=jane).reference, sale.receipt_no)
+        rows = CustomerLedger.objects.filter(customer=jane).count()
+        self.run_cmd()                                                       # second run: same result
+        jane.refresh_from_db()
+        self.assertEqual((jane.balance, CustomerLedger.objects.filter(customer=jane).count()), (500, rows))
+
+    def test_missing_payment_is_created_and_unallocated_payment_is_credit(self):
+        from app.models.customers import Payment
+        jane = self.customer()
+        sale = self.record([self.line(self.carton, 2)], total=2000, paid=2000, customer=jane)
+        Payment.objects.filter(reference=sale.receipt_no).delete()
+        Payment.objects.create(customer=jane, amount=300, payment_method=self.cash)   # not allocated
+        self.run_cmd()
+        jane.refresh_from_db()
+        self.assertEqual(jane.balance, -300)
+        self.assertEqual(Payment.objects.get(reference=sale.receipt_no).amount, 2000)
+
+    def test_cancelled_sale_with_its_payment_nets_to_zero(self):
+        jane = self.customer()
+        sale = self.record([self.line(self.carton, 2)], total=2000, paid=2000, customer=jane)
+        ok, msg = sale.cancel_sale(self.user, 'wrong item')
+        self.assertTrue(ok, msg)
+        self.run_cmd()
+        jane.refresh_from_db()
+        self.assertEqual(jane.balance, 0)
