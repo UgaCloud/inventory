@@ -83,13 +83,46 @@ def customer_ledger_list_view(request):
 
 @login_required
 def customer_ledger_detail_view(request, ledger_id):
-    ledger_entry = get_object_or_404(CustomerLedger, pk=ledger_id)
+    import re
+    from django.db.models import Q, Sum
+    from app.models.customers import Payment
+    from app.models.transactions import Sales
+
+    ledger_entry = get_object_or_404(CustomerLedger.objects.select_related('customer'), pk=ledger_id)
+    customer = ledger_entry.customer
+
+    # Ledger descriptions carry the receipt/reference: "Sale (Receipt: X)",
+    # "Payment received (Ref: X)", "Sale cancelled (Receipt: X)", ...
+    match = re.search(r'\((?:Receipt|Ref): ([^)]+)\)', ledger_entry.description or '')
+    reference = match.group(1).strip() if match else None
+    if reference == 'None':
+        reference = None
+
+    sale = Sales.objects.filter(customer=customer, receipt_no=reference).first() if reference else None
+
+    payment = None
+    if ledger_entry.transaction_type == 'PAYMENT':
+        payments = Payment.objects.filter(customer=customer, amount=ledger_entry.credit)
+        payments = payments.filter(reference=reference) if reference else payments.filter(
+            Q(reference__isnull=True) | Q(reference=''))
+        payment = (payments.filter(payment_date__date=ledger_entry.date.date()).first()
+                   or payments.first())
+
+    # Customer balance right after this entry (entries in date order)
+    upto = customer.ledger_entries.filter(
+        Q(date__lt=ledger_entry.date) | Q(date=ledger_entry.date, pk__lte=ledger_entry.pk))
+    totals = upto.aggregate(debit=Sum('debit'), credit=Sum('credit'))
+    balance_after = (totals['debit'] or 0) - (totals['credit'] or 0)
 
     context = {
         'ledger_entry': ledger_entry,
-        'customer': ledger_entry.customer,
+        'customer': customer,
+        'sale': sale,
+        'payment': payment,
+        'allocations': payment.allocations.select_related('sale') if payment else [],
+        'balance_after': balance_after,
     }
-    
+
     return render(request, 'customers/customer_ledger_detail.html', context)
 
 @login_required

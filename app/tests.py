@@ -957,3 +957,30 @@ class RebuildCustomerLedgersTests(TestCase):
         self.run_cmd()
         jane.refresh_from_db()
         self.assertEqual(jane.balance, 0)
+
+
+class CustomerLedgerDetailTests(TestCase):
+    setUp = SaleStockUnitConversionTests.setUp
+    sale_post = SaleStockUnitConversionTests.sale_post
+    line = SaleStockUnitConversionTests.line
+    customer = SaleMoneyTests.customer
+    record = SaleMoneyTests.record
+
+    def test_entry_page_shows_related_sale_payment_and_running_balance(self):
+        from app.models.customers import CustomerLedger
+        jane = self.customer()
+        sale = self.record([self.line(self.carton, 2)], total=2000, paid=500, customer=jane)
+        debit = CustomerLedger.objects.get(customer=jane, transaction_type='SALE')
+        credit = CustomerLedger.objects.get(customer=jane, transaction_type='PAYMENT')
+
+        r = self.client.get(reverse('customer_ledger_detail', args=[debit.pk]))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.context['sale'], sale)
+        self.assertEqual(r.context['balance_after'], 2000)
+
+        r = self.client.get(reverse('customer_ledger_detail', args=[credit.pk]))
+        self.assertEqual(r.context['payment'].reference, sale.receipt_no)
+        self.assertEqual(r.context['balance_after'], 1500)
+
+        r = self.client.get(reverse('customer_ledger_list'))
+        self.assertContains(r, reverse('customer_ledger_detail', args=[debit.pk]))
