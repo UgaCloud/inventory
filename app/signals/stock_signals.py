@@ -65,21 +65,10 @@ def remove_purchased_stock(item_id, product, order, quantity, note):
     """Take `quantity` base units back out: this line's own batches first, then FIFO."""
     if quantity <= 0:
         return
+    from app.services.batches import draw_down_batches
     store = order.store
-    own = InventoryBatch.objects.filter(purchase_order_item_id=item_id, product=product, store=store,
-                                        remaining_quantity__gt=0).order_by('-received_date')
-    others = InventoryBatch.objects.filter(
-        Q(expiry_date__gte=date.today()) | Q(expiry_date__isnull=True),
-        product=product, store=store, remaining_quantity__gt=0,
-    ).exclude(purchase_order_item_id=item_id).order_by('expiry_date', 'received_date')
-    to_remove = quantity
-    for batch in list(own) + list(others):
-        if to_remove <= 0:
-            break
-        take = min(batch.remaining_quantity, to_remove)
-        batch.remaining_quantity -= take
-        batch.save()
-        to_remove -= take
+    draw_down_batches(product, store, quantity,
+                      first=InventoryBatch.objects.filter(purchase_order_item_id=item_id))
 
     inventory, _ = Inventory.objects.select_for_update().get_or_create(product=product, store=store)
     inventory.quantity_in_stock -= quantity

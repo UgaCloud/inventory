@@ -29,22 +29,12 @@ def create_return_batch(product, store, quantity):
     Put sold stock back into the batch layer at a real cost.
 
     Sales don't record which batches they consumed, so the returned units
-    are valued at the product's latest non-zero batch cost in that store
-    (never 0, which would understate stock value). Shared by sale cancel
+    are valued at the product's latest non-zero batch cost (see
+    app.services.batches.fallback_unit_cost). Shared by sale cancel
     and sale delete so both value returns the same way.
     """
-    latest_batch = InventoryBatch.objects.filter(
-        product=product, store=store
-    ).exclude(unit_cost=0).order_by('-received_date').first()
-    return InventoryBatch.objects.create(
-        product=product,
-        store=store,
-        quantity=quantity,
-        remaining_quantity=quantity,
-        unit_cost=latest_batch.unit_cost if latest_batch else 0,
-        expiry_date=None,
-        purchase_order_item=None,
-    )
+    from app.services.batches import add_stock_batch
+    return add_stock_batch(product, store, quantity)
 
 
 def return_stock_to_inventory(sale):

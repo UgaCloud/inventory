@@ -10,20 +10,8 @@ from datetime import date
 
 def _deduct_sold_stock(product, store, quantity, order, note):
     """Take `quantity` BASE units of product out of store (FIFO batches)."""
-    batches = InventoryBatch.objects.filter(
-        Q(expiry_date__gte=date.today()) | Q(expiry_date__isnull=True),
-        product=product,
-        store=store,
-        remaining_quantity__gt=0,
-    ).order_by('expiry_date', 'received_date')
-    to_deduct = quantity
-    for batch in batches:
-        if to_deduct <= 0:
-            break
-        take = min(batch.remaining_quantity, to_deduct)
-        batch.remaining_quantity -= take
-        batch.save()
-        to_deduct -= take
+    from app.services.batches import draw_down_batches
+    draw_down_batches(product, store, quantity)
 
     inventory, _ = Inventory.objects.select_for_update().get_or_create(product=product, store=store)
     inventory.quantity_in_stock -= quantity

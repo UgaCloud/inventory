@@ -438,7 +438,10 @@ def add_inventory_view(request):
         form = InventoryForm(request.POST)
 
         if form.is_valid():
-            form.save()
+            from app.services.batches import add_stock_batch
+            inventory = form.save()
+            # Opening stock needs a batch so batch totals match stock
+            add_stock_batch(inventory.product, inventory.store, inventory.quantity_in_stock)
   
     return redirect(product_details_view, request.POST.get('product'))
 

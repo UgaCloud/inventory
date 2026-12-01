@@ -1411,3 +1411,62 @@ class SalesAndStoresDashboardTests(TestCase):
         self.assertNotIn('ID : #<', html.replace(' ', ' '))
         self.assertIn('Jane Buyer', html)              # recent sales: customer name, not "Walk-in"
         self.assertIn('Sugar', html)                   # low stock / top selling product names
+
+
+class InventoryBatchSyncTests(TestCase):
+    """Batch remaining quantities must add up to stock for every product/store."""
+
+    setUp = SaleStockUnitConversionTests.setUp      # Sugar: 100 in stock + one 100-unit batch in Alpha
+
+    def batches(self, store=None):
+        from django.db.models import Sum
+        return InventoryBatch.objects.filter(product=self.p, store=store or self.a).aggregate(
+            q=Sum('remaining_quantity'))['q'] or 0
+
+    def stock(self, store=None):
+        inv = Inventory.objects.filter(product=self.p, store=store or self.a).first()
+        return inv.quantity_in_stock if inv else 0
+
+    def test_sale_draws_down_expired_batches(self):
+        from datetime import date, timedelta
+        InventoryBatch.objects.update(expiry_date=date.today() - timedelta(days=1))
+        s = Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=500, amount_paid=500)
+        SalesItem.objects.create(order=s, product=self.p, unit=self.piece, quantity=5, sale_price=100)
+        self.assertEqual((self.stock(), self.batches()), (95, 95))
+
+    def test_adjustment_without_cost_adds_batch(self):
+        InventoryBatch.objects.update(unit_cost=70)
+        adj = StockAdjustment.objects.create(store=self.a, product=self.p, unit=self.piece, quantity_change=12,
+                                             created_by=self.user)
+        adj.apply()
+        self.assertEqual((self.stock(), self.batches()), (112, 112))
+        self.assertEqual(InventoryBatch.objects.order_by('-id').first().unit_cost, 70)   # latest known cost
+
+    def test_opening_stock_from_product_page_adds_batch(self):
+        self.client.post('/inventory/', {'product': self.p.pk, 'store': self.b.pk, 'quantity_in_stock': 30,
+                                         'reorder_level': 5})
+        self.assertEqual((self.stock(self.b), self.batches(self.b)), (30, 30))
+
+    def test_reconcile_command(self):
+        from io import StringIO
+        from django.core.management import call_command
+        # Alpha: two leftover copies of the batch (stock 100, batches 300); the newest is kept
+        old1 = InventoryBatch.objects.get()
+        old2 = InventoryBatch.objects.create(product=self.p, store=self.a, quantity=100, remaining_quantity=100, unit_cost=50)
+        newest = InventoryBatch.objects.create(product=self.p, store=self.a, quantity=100, remaining_quantity=100, unit_cost=55)
+        # Beta: stock with no batch
+        Inventory.objects.create(product=self.p, store=self.b, quantity_in_stock=8)
+
+        call_command('reconcile_inventory_batches', '--dry-run', stdout=StringIO())
+        self.assertEqual(self.batches(), 300)                         # dry run changes nothing
+
+        out = StringIO()
+        call_command('reconcile_inventory_batches', stdout=out)
+        self.assertEqual((self.batches(), self.batches(self.b)), (100, 8))
+        self.assertEqual([b.remaining_quantity for b in (old1, old2, newest) if not b.refresh_from_db()], [0, 0, 100])
+        self.assertEqual(InventoryBatch.objects.get(store=self.b).unit_cost, 55)
+        self.assertIn('Adjusted 2 of 2', out.getvalue())
+
+        out = StringIO()
+        call_command('reconcile_inventory_batches', stdout=out)
+        self.assertIn('Adjusted 0 of 2', out.getvalue())             # idempotent

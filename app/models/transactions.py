@@ -1197,23 +1197,10 @@ class StockAdjustment(models.Model):
             inv.quantity_in_stock = inv.quantity_in_stock + change
             inv.save(update_fields=['quantity_in_stock'])
 
+            from app.services.batches import add_stock_batch, draw_down_batches
             if change < 0:
-                # Take the removed units out of the batch layer too (FIFO,
-                # unexpired first, then expired) so batch totals match stock
-                from django.db.models import Q
-                to_remove = -change
-                batches = InventoryBatch.objects.select_for_update().filter(
-                    product=self.product, store=store, remaining_quantity__gt=0)
-                live = batches.filter(Q(expiry_date__gte=timezone.now().date()) | Q(expiry_date__isnull=True))
-                expired = batches.filter(expiry_date__lt=timezone.now().date())
-                for batch in list(live.order_by('expiry_date', 'received_date')) + \
-                        list(expired.order_by('expiry_date', 'received_date')):
-                    if to_remove <= 0:
-                        break
-                    take = min(batch.remaining_quantity, to_remove)
-                    batch.remaining_quantity -= take
-                    batch.save(update_fields=['remaining_quantity'])
-                    to_remove -= take
+                # Take the removed units out of the batch layer too
+                draw_down_batches(self.product, store, -change)
 
             # Record movement for audit
             StockMovement.objects.create(
@@ -1227,25 +1214,21 @@ class StockAdjustment(models.Model):
                 user=self.created_by
             )
 
-            # If positive change and unit_cost provided, create a batch for traceability
-            if self.quantity_change > 0 and self.unit_cost:
-                # unit_cost is per chosen unit; batches are costed per BASE unit
-                from decimal import Decimal
-                from app.models.products import ProductUnitPrice
-                cf = 1
-                cost_unit = self.ui_unit_id or self.unit_id
-                if cost_unit:
-                    pu = ProductUnitPrice.objects.filter(product=self.product, unit_id=cost_unit).first()
-                    cf = pu.conversion_factor if pu and pu.conversion_factor else 1
-                InventoryBatch.objects.create(
-                    product=self.product,
-                    store=store,
-                    quantity=self.quantity_change,
-                    unit_cost=(Decimal(self.unit_cost) / Decimal(str(cf))).quantize(Decimal('0.01')),
-                    remaining_quantity=self.quantity_change,
-                    expiry_date=None,
-                    purchase_order_item=None
-                )
+            # Added stock always gets a batch so batch totals match stock; it
+            # is costed from the adjustment's unit_cost when one was entered
+            if change > 0:
+                base_cost = None
+                if self.unit_cost:
+                    # unit_cost is per chosen unit; batches are costed per BASE unit
+                    from decimal import Decimal
+                    from app.models.products import ProductUnitPrice
+                    cf = 1
+                    cost_unit = self.ui_unit_id or self.unit_id
+                    if cost_unit:
+                        pu = ProductUnitPrice.objects.filter(product=self.product, unit_id=cost_unit).first()
+                        cf = pu.conversion_factor if pu and pu.conversion_factor else 1
+                    base_cost = (Decimal(self.unit_cost) / Decimal(str(cf))).quantize(Decimal('0.01'))
+                add_stock_batch(self.product, store, change, unit_cost=base_cost)
 
     def apply(self, applied_by=None):
         """
