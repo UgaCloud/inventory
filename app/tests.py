@@ -1157,3 +1157,50 @@ class ProductsPagePerformanceTests(TestCase):
                              {'name': 'Renamed', 'sku': p.sku, 'is_active': 'on'})
         p.refresh_from_db()
         self.assertEqual(p.name, 'Renamed')
+
+
+class DashboardValueTests(TestCase):
+    """Dashboard figures: paid not cash handed over, real order counts, profit after COGS."""
+
+    setUp = SaleStockUnitConversionTests.setUp
+    sale_post = SaleStockUnitConversionTests.sale_post
+    line = SaleStockUnitConversionTests.line
+    customer = SaleMoneyTests.customer
+    record = SaleMoneyTests.record
+
+    def test_payments_and_collection_rate_exclude_change(self):
+        from app.selectors import transaction_selectors as ts
+        # 2,000 sale, 1,500 paid, customer hands over 2,000 (500 change)
+        self.record([self.line(self.carton, 2)], total=2000, paid=1500, received=2000, customer=self.customer())
+        self.assertEqual(ts.get_total_payments_received(self.user), 1500)   # was 2000
+        self.assertEqual(ts.get_todays_collection_rate(self.user), 75)      # was 100
+        self.assertEqual(ts.get_todays_partially_paid_sales(self.user)['total_received'], 1500)
+
+    def test_top_customers_count_sales_not_sum_ids(self):
+        from app.selectors.customer_selectors import get_top_customers
+        jane = self.customer()
+        for _ in range(3):
+            self.record([self.line(self.carton, 1)], total=1000, paid=1000, customer=jane)
+        top = get_top_customers()[0]
+        self.assertEqual(top.total_orders, 3)
+        self.assertEqual(top.total_sales, 3000)
+
+    def test_net_profit_deducts_cost_of_goods_and_expenses(self):
+        from app.selectors.transaction_selectors import get_total_cogs, get_net_profit, get_total_revenue
+        from app.models.expense import Expense
+        order = PurchaseOrder.objects.create(supplier=Supplier.objects.create(name='Acme'), store=self.a,
+                                             status='PENDING', recorded_by='s')
+        PurchaseOrderItem.objects.create(order=order, product=self.p, unit=self.carton, quantity=1, unit_cost=600)
+        self.record([self.line(self.carton, 2)], total=2000, paid=2000)   # 20 pieces at 60 each
+        Expense.objects.create(store=self.a, amount=100, user='s')
+        self.assertEqual(get_total_revenue(), 2000)
+        self.assertEqual(get_total_cogs(), 1200)
+        self.assertEqual(get_net_profit(), 700)
+
+    def test_admin_dashboard_counts_everyones_sales(self):
+        other = User.objects.create_user('o', 'o@example.com', 'pw')
+        Sales.objects.create(store=self.a, recorded_by=other, total_amount=0, balance=0)
+        Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=0, balance=0)
+        r = self.client.get('/')
+        self.assertEqual(r.context['total_sale_orders'], 1)       # Sales dashboard: mine
+        self.assertEqual(r.context['total_sale_orders_all'], 2)   # Admin dashboard: everyone

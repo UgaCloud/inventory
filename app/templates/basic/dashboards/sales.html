@@ -427,7 +427,7 @@
       <i class="ti ti-alert-triangle fs-20 me-3"></i>
       <div>
         <h6 class="mb-1">Low Stock Alert!</h6>
-        <p class="mb-0">{{ low_stock_products|length }} product{{ low_stock_products|length|pluralize }} running low on stock. 
+        <p class="mb-0">{{ low_stock_count }} product{{ low_stock_count|pluralize }} running low on stock. 
         <a href="{% url 'products_page' %}" class="alert-link">View details</a></p>
       </div>
     </div>

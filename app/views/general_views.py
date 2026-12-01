@@ -177,7 +177,8 @@ def index_view(request):
         })
 
     # Get order statistics
-    order_stats_data = get_order_statistics(days=7, user=user)
+    # The admin dashboard shows the whole business, not only this user's sales
+    order_stats_data = get_order_statistics(days=7)
     order_stats = []
     for stat in order_stats_data:
         order_stats.append({
@@ -232,7 +233,7 @@ def index_view(request):
         "total_sales": decimal_to_float(get_total_sales()),
         "total_purchases": decimal_to_float(get_total_purchases()),
         "total_expenses": decimal_to_float(get_total_expenses()),
-        "net_profit": decimal_to_float((get_total_sales() or 0) - (get_total_expenses() or 0)),
+        "net_profit": decimal_to_float(get_net_profit()),
         "net_profit_per_user": decimal_to_float((get_total_sales_per_user(user) or 0) - (get_total_expenses() or 0)),
         "total_revenue": decimal_to_float(get_total_revenue()),
         "total_payments_received": decimal_to_float(get_total_payments_received(user)),
@@ -240,7 +241,8 @@ def index_view(request):
         # Counts
         "total_customers": get_number_of_customers(),
         "total_suppliers": get_number_of_suppliers(),
-        "total_sale_orders": get_all_sales(user).count(),
+        "total_sale_orders": get_all_sales(user).count(),  # this user's (Sales dashboard)
+        "total_sale_orders_all": get_all_sales().count(),  # everyone's (Admin dashboard)
 
         # Today's sales metrics
         "todays_number_sales": get_todays_number_of_sales(user),
@@ -251,6 +253,7 @@ def index_view(request):
         # Products
         "recent_sales": recent_sales_transactions,
         "low_stock_products": low_stock_products,
+        "low_stock_count": get_low_stock_products(limit=None).count(),
         "top_selling_products": top_selling_products,
 
         # Stock Adjustments
