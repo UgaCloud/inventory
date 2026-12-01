@@ -112,3 +112,178 @@ def get_first_time_vs_returning_customers(days=30, today=None):
     )
     first_time = sum(1 for r in first_sale if r['first'] >= start)
     return {'first_time': first_time, 'returning': len(buyers) - first_time, 'days': days}
+
+
+# ---------------------------------------------------------------------------
+# Sales dashboard (the logged-in user's own sales)
+# ---------------------------------------------------------------------------
+
+OVERDUE_AFTER_DAYS = 30
+
+
+def _pct(part, whole):
+    part, whole = float(part or 0), float(whole or 0)
+    return round(part / whole * 100, 1) if whole else 0
+
+
+def get_sales_dashboard_figures(user, today=None):
+    """
+    Figures for the Sales dashboard, from the sales this user recorded
+    (non-cancelled). "Collected" is amount_paid, which later customer
+    payments also add to; balance is what is still owed.
+    """
+    from django.db.models import Count, Q
+
+    today = today or timezone.localdate()
+    mine = Sales.objects.filter(is_cancelled=False, recorded_by=user)
+    open_sales = mine.filter(balance__gt=0)
+
+    todays = mine.filter(sale_date=today)
+    t = todays.aggregate(total=Sum('total_amount'), paid=Sum('amount_paid'))
+    credit = todays.filter(balance__gt=0).aggregate(n=Count('id'), owed=Sum('balance'))
+    unpaid = todays.filter(amount_paid=0, balance__gt=0).aggregate(n=Count('id'), total=Sum('total_amount'))
+
+    week = mine.filter(sale_date__range=(today - timedelta(days=6), today)).aggregate(
+        total=Sum('total_amount'), paid=Sum('amount_paid'))
+    month_qs = mine.filter(sale_date__range=(today.replace(day=1), today))
+    month = month_qs.aggregate(total=Sum('total_amount'), paid=Sum('amount_paid'),
+                               n=Count('id'), fully_paid=Count('id', filter=Q(balance__lte=0)))
+
+    open_rows = list(open_sales.values('customer', 'balance', 'sale_date'))
+    ages = [(today - r['sale_date']).days for r in open_rows]
+
+    # Customers owing on this user's sales, largest first
+    owed = list(
+        open_sales.filter(customer__isnull=False)
+        .values('customer', 'customer__name', 'customer__phone')
+        .annotate(balance=Sum('balance')).order_by('-balance')
+    )
+    top_outstanding = [
+        {'name': r['customer__name'], 'phone': r['customer__phone'], 'balance': r['balance']} for r in owed
+    ]
+    overdue = list(
+        open_sales.filter(sale_date__lt=today - timedelta(days=OVERDUE_AFTER_DAYS))
+        .values('customer', 'customer__name').annotate(balance=Sum('balance')).order_by('-balance')
+    )
+
+    return {
+        'total_outstanding_balances': open_sales.aggregate(s=Sum('balance'))['s'] or 0,
+        'today_payment_percentage': _pct(t['paid'], t['total']),
+        'todays_credit_sales': credit['owed'] or 0,
+        'today_credit_count': credit['n'] or 0,
+        'todays_unpaid_sales': {'count': unpaid['n'] or 0, 'total_amount': unpaid['total'] or 0},
+        'weekly_sales': week['total'] or 0,
+        'weekly_payments': week['paid'] or 0,
+        'monthly_sales': month['total'] or 0,
+        'monthly_payments': month['paid'] or 0,
+        'collection_target_percentage': min(_pct(month['paid'], month['total']), 100),
+        'payment_efficiency': _pct(month['fully_paid'], month['n']),
+        'average_days_outstanding': round(sum(ages) / len(ages)) if ages else 0,
+        'customers_with_balance': len(owed),
+        'top_outstanding_customers': top_outstanding[:5],
+        'overdue_payments': [
+            {'name': r['customer__name'] or 'Walk-in', 'balance': r['balance']} for r in overdue
+        ],
+        'total_overdue_amount': sum(r['balance'] for r in overdue),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Stores dashboard (all stores)
+# ---------------------------------------------------------------------------
+
+def get_inventory_value():
+    """
+    Stock on hand (Inventory.quantity_in_stock, base units) x each product's
+    average purchase cost per base unit -- the same cost basis as COGS.
+    Products never purchased count at zero cost. (The batch layer's
+    remaining quantities are not used: they can drift from actual stock.)
+    """
+    from decimal import Decimal
+    from django.db.models import DecimalField, F
+    from app.models.products import Inventory
+    from app.models.transactions import PurchaseOrderItem
+    on_hand = dict(Inventory.objects.filter(quantity_in_stock__gt=0)
+                   .values_list('product_id').annotate(q=Sum('quantity_in_stock')))
+    total = Decimal('0')
+    for row in (PurchaseOrderItem.objects.filter(product_id__in=on_hand.keys()).values('product_id')
+                .annotate(cost=Sum(F('quantity') * F('unit_cost'), output_field=DecimalField()),
+                          base=Sum('base_quantity'))):
+        if row['base']:
+            total += Decimal(row['cost'] or 0) / Decimal(row['base']) * on_hand[row['product_id']]
+    return total
+
+
+def get_stores_dashboard_figures(user, today=None):
+    """Figures for the Stores dashboard across all stores."""
+    from django.db.models import Count, DecimalField, F, Q
+    from django.urls import reverse
+    from app.models.products import Inventory
+    from app.models.transactions import (InventoryBatch, SalesItem, StockAdjustment, StockTransfer,
+                                         TransferRequest)
+    from app.selectors.transaction_selectors import get_total_cogs
+
+    today = today or timezone.localdate()
+    live = Sales.objects.filter(is_cancelled=False)
+    todays = live.filter(sale_date=today)
+    sold_lines_today = SalesItem.objects.filter(order__in=todays, is_cancelled=False)
+
+    received = InventoryBatch.objects.filter(purchase_order_item__isnull=False, received_date__date=today).aggregate(
+        qty=Sum('quantity'), value=Sum(F('quantity') * F('unit_cost'), output_field=DecimalField()))
+    inventory_value = get_inventory_value()
+    cogs_30 = get_total_cogs(today - timedelta(days=29), today)
+
+    walk_ins = todays.filter(customer__isnull=True).count()
+    named = todays.filter(customer__isnull=False).values('customer').distinct().count()
+
+    # Recent activity across transfers, adjustments and sales
+    activities = []
+    for t in StockTransfer.objects.select_related('from_store', 'to_store').order_by('-created_at')[:6]:
+        activities.append({'type': 'transfer', 'timestamp': t.created_at,
+                           'description': f"Transfer #{t.id}: {t.from_store.name} → {t.to_store.name} ({t.get_status_display()})"})
+    for a in StockAdjustment.objects.select_related('product', 'store').order_by('-created_at')[:6]:
+        activities.append({'type': 'adjustment', 'timestamp': a.created_at,
+                           'description': f"Adjustment: {a.product.name} {a.quantity_change:+} at {a.store.name} ({a.get_status_display()})"})
+    for s in live.select_related('customer').order_by('-created_at')[:6]:
+        activities.append({'type': 'sale', 'timestamp': s.created_at,
+                           'description': f"Sale #{s.receipt_no} to {s.customer.name if s.customer else 'walk-in'}: UGX {s.total_amount:,}"})
+    activities.sort(key=lambda a: a['timestamp'], reverse=True)
+
+    alerts = []
+    out_of_stock = Inventory.objects.filter(quantity_in_stock__lte=0).count()
+    if out_of_stock:
+        alerts.append({'type': 'danger', 'icon': 'ti ti-package-off', 'title': 'Out of stock',
+                       'message': f"{out_of_stock} product/store line{'s' if out_of_stock != 1 else ''} have no stock",
+                       'action_url': reverse('products_page')})
+    pending_adj = StockAdjustment.objects.filter(status='pending').count()
+    if pending_adj:
+        alerts.append({'type': 'warning', 'icon': 'ti ti-adjustments', 'title': 'Stock adjustments',
+                       'message': f"{pending_adj} adjustment{'s' if pending_adj != 1 else ''} awaiting approval",
+                       'action_url': reverse('stock_adjustment_list') + '?status=pending'})
+    pending_req = TransferRequest.objects.filter(status='pending').count()
+    if pending_req:
+        alerts.append({'type': 'info', 'icon': 'ti ti-truck', 'title': 'Transfer requests',
+                       'message': f"{pending_req} request{'s' if pending_req != 1 else ''} awaiting approval",
+                       'action_url': reverse('transfer_request_list') + '?status=pending'})
+
+    return {
+        'current_store': None,   # users are not assigned to a store; figures cover all stores
+        'today_sales': todays.aggregate(s=Sum('total_amount'))['s'] or 0,
+        'sales_count_today': todays.count(),
+        'stock_sold_today': sold_lines_today.aggregate(q=Sum('base_quantity'))['q'] or 0,
+        'top_moving_products': list(
+            sold_lines_today.values('product__name').annotate(total_sold=Sum('base_quantity')).order_by('-total_sold')[:3]
+        ),
+        'stock_received_today': received['qty'] or 0,
+        'stock_received_value': round(received['value'] or 0),
+        'total_inventory_value': round(inventory_value),
+        'weekly_sales': live.filter(sale_date__range=(today - timedelta(days=6), today)).aggregate(
+            s=Sum('total_amount'))['s'] or 0,
+        'stock_turnover_rate': round(float(cogs_30) / float(inventory_value), 2) if inventory_value else 0,
+        'daily_customers': named + walk_ins,
+        'recent_activities': activities[:6],
+        'my_transfer_requests': list(
+            TransferRequest.objects.filter(requested_by=user).prefetch_related('items').order_by('-request_date')[:5]
+        ),
+        'critical_alerts': alerts,
+    }

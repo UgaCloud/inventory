@@ -8,11 +8,7 @@
 {{ customer_chart_data|json_script:"customer-chart-data" }}
 
 <!-- Recent sales data for dynamic rendering -->
-{{ recent_sales|json_script:"recent-sales-data" }}
-{{ low_stock_products|json_script:"low-stock-products-data" }}
-{{ top_selling_products|json_script:"top-selling-products-data" }}
 {{ top_customers|json_script:"top-customers-data" }}
-{{ recent_stock_adjustments|json_script:"recent-stock-adjustments-data" }}
 
 <div
   class="d-flex align-items-center justify-content-between flex-wrap gap-3 mb-2"
@@ -480,7 +476,7 @@
         >
       </div>
       <div class="card-body">
-        {% for product in low_stock_products %}
+        {% for product in low_stock_products|slice:":5" %}
         <div class="d-flex align-items-center justify-content-between mb-4">
           <div class="d-flex align-items-center">
             <a href="javascript:void(0);" class="avatar avatar-lg">

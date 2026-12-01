@@ -1342,3 +1342,72 @@ class PriceLevelTests(TestCase):
                          {'unit': self.carton.pk, 'price': 850, 'conversion_factor': 10, 'price_level': 'WHOLESALE'})
         w.refresh_from_db()
         self.assertEqual((w.price, w.price_level), (850, 'WHOLESALE'))
+
+
+class SalesAndStoresDashboardTests(TestCase):
+    """Sales / Stores dashboard values that used to be missing (always 0 / empty)."""
+
+    setUp = SaleStockUnitConversionTests.setUp      # Sugar, stock 100 in Alpha, user 's'
+
+    def sale(self, day, total, paid, customer=None, user=None):
+        s = Sales.objects.create(store=self.a, recorded_by=user or self.user, total_amount=total,
+                                 amount_paid=paid, balance=total - paid, customer=customer)
+        Sales.objects.filter(pk=s.pk).update(sale_date=day)
+        return s
+
+    def test_sales_figures(self):
+        from datetime import date
+        from app.models.customers import Customer
+        from app.selectors.dashboard_selectors import get_sales_dashboard_figures
+        jane, joe = Customer.objects.create(name='Jane', phone='0700'), Customer.objects.create(name='Joe')
+        today = date(2026, 6, 20)
+        self.sale(today, 1000, 1000)                       # fully paid
+        self.sale(today, 2000, 500, jane)                  # credit
+        self.sale(today, 3000, 0, joe)                     # unpaid
+        self.sale(date(2026, 6, 2), 4000, 4000)            # this month, not this week
+        self.sale(date(2026, 4, 1), 5000, 1000, jane)      # 80 days old, overdue
+        other = User.objects.create_user('o', 'o@example.com', 'pw')
+        self.sale(today, 9999, 0, joe, user=other)         # someone else's: excluded
+        f = get_sales_dashboard_figures(self.user, today=today)
+        self.assertEqual(f['total_outstanding_balances'], 1500 + 3000 + 4000)
+        self.assertEqual((f['todays_credit_sales'], f['today_credit_count']), (4500, 2))
+        self.assertEqual(f['todays_unpaid_sales'], {'count': 1, 'total_amount': 3000})
+        self.assertEqual((f['weekly_sales'], f['weekly_payments']), (6000, 1500))
+        self.assertEqual((f['monthly_sales'], f['monthly_payments']), (10000, 5500))
+        self.assertEqual(f['collection_target_percentage'], 55.0)
+        self.assertEqual(f['payment_efficiency'], 50.0)       # 2 of 4 June sales fully paid
+        self.assertEqual(f['customers_with_balance'], 2)
+        self.assertEqual(f['top_outstanding_customers'][0], {'name': 'Jane', 'phone': '0700', 'balance': 5500})
+        self.assertEqual(f['overdue_payments'], [{'name': 'Jane', 'balance': 4000}])
+        self.assertEqual(f['total_overdue_amount'], 4000)
+        self.assertEqual(f['average_days_outstanding'], round((0 + 0 + 80) / 3))
+
+    def test_stores_figures(self):
+        from datetime import date
+        from django.utils import timezone
+        from app.selectors.dashboard_selectors import get_stores_dashboard_figures, get_inventory_value
+        today = timezone.localdate()
+        s = self.sale(today, 2000, 2000)
+        SalesItem.objects.create(order=s, product=self.p, unit=self.carton, quantity=2, sale_price=1000)
+        order = PurchaseOrder.objects.create(supplier=Supplier.objects.create(name='Acme'), store=self.a,
+                                             status='PENDING', recorded_by='s')
+        PurchaseOrderItem.objects.create(order=order, product=self.p, unit=self.carton, quantity=1, unit_cost=600)
+        TransferRequest.objects.create(requested_by=self.user, from_store=self.a, to_store=self.b)
+        f = get_stores_dashboard_figures(self.user)
+        self.assertEqual((f['today_sales'], f['sales_count_today'], f['stock_sold_today']), (2000, 1, 20))
+        self.assertEqual(f['top_moving_products'], [{'product__name': 'Sugar', 'total_sold': 20}])
+        stock = Inventory.objects.get(product=self.p, store=self.a).quantity_in_stock
+        self.assertEqual(get_inventory_value(), stock * 60)          # 600 per carton of 10
+        self.assertEqual(f['daily_customers'], 1)
+        self.assertEqual([r.pk for r in f['my_transfer_requests']], [TransferRequest.objects.get().pk])
+        self.assertIn('Transfer requests', [a['title'] for a in f['critical_alerts']])
+
+    def test_dashboard_lists_show_names_and_dates(self):
+        from app.models.customers import Customer
+        Inventory.objects.filter(product=self.p).update(quantity_in_stock=1, reorder_level=10)
+        Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=500, amount_paid=500,
+                             customer=Customer.objects.create(name='Jane Buyer'))
+        html = self.client.get('/').content.decode()
+        self.assertNotIn('ID : #<', html.replace(' ', ' '))
+        self.assertIn('Jane Buyer', html)              # recent sales: customer name, not "Walk-in"
+        self.assertIn('Sugar', html)                   # low stock / top selling product names

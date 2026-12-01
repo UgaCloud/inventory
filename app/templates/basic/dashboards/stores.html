@@ -268,7 +268,7 @@
             </div>
             <div>
               <h6 class="mb-1">Request #{{ request.id }}</h6>
-              <p class="fs-13 text-muted mb-0">{{ request.items.count }} item{{ request.items.count|pluralize }} • {{ request.created_at|date:"M d" }}</p>
+              <p class="fs-13 text-muted mb-0">{{ request.items.count }} item{{ request.items.count|pluralize }} • {{ request.request_date|date:"M d" }}</p>
             </div>
           </div>
           <div class="text-end">
@@ -382,7 +382,7 @@
               </div>
               <div class="flex-grow-1">
                 <h6 class="mb-1">Weekly Sales</h6>
-                <p class="fw-medium text-success mb-0">UGX {{ weekly_sales|default:"0"|intcomma }}</p>
+                <p class="fw-medium text-success mb-0">UGX {{ store_weekly_sales|default:"0"|intcomma }}</p>
               </div>
             </div>
           </div>

@@ -53,104 +53,26 @@ def index_view(request):
             return float(obj)
         return obj
 
-    # Get top selling products with proper serialization
-    top_selling_products_qs = get_top_selling_products(limit=5)
-    top_selling_products = []
-    for product in top_selling_products_qs:
-        top_selling_products.append({
-            'id': product.get('product__id'),
-            'name': product.get('product__name'),
-            'total_sold': decimal_to_float(product.get('total_sold', 0)),
-        })
-
-    # Get low stock products with proper serialization
-    low_stock_products_qs = get_low_stock_products(limit=5)
-    low_stock_products = []
-    for inventory in low_stock_products_qs:
-        low_stock_products.append({
-            'id': inventory.product.id,
-            'name': inventory.product.name,
-            'sku': inventory.product.sku,
-            'quantity_in_stock': inventory.quantity_in_stock,
-            'reorder_level': inventory.reorder_level,
-            'store': inventory.store.name,
-        })
-
-    # Get recent stock adjustments with proper serialization
-    recent_stock_adjustments_qs = get_recent_stock_adjustments(10)
-    recent_stock_adjustments = []
-    for adj in recent_stock_adjustments_qs:
-        recent_stock_adjustments.append({
-            'id': adj.id,
-            'reference': adj.reference,
-            'product': {
-                'id': adj.product.id,
-                'name': adj.product.name,
-            },
-            'store': {
-                'id': adj.store.id,
-                'name': adj.store.name,
-            },
-            'quantity_change': adj.quantity_change,
-            'ui_quantity_change': adj.ui_quantity_change,
-            'status': adj.status,
-            'created_at': adj.created_at.isoformat(),
-            'created_by': {
-                'id': adj.created_by.id,
-                'username': adj.created_by.username,
-                'first_name': adj.created_by.first_name,
-                'last_name': adj.created_by.last_name,
-            },
-            'reason': adj.reason,
-            'unit_cost': decimal_to_float(adj.unit_cost) if adj.unit_cost else None,
-        })
-
-    # Get recent sales transactions
-    recent_sales_qs = get_recent_sales(user, limit=5)
-    recent_sales_transactions = []
-    for sale in recent_sales_qs:
-        recent_sales_transactions.append({
-            'id': sale.id,
-            'receipt_no': sale.receipt_no,
-            'sale_date': sale.sale_date.isoformat(),
-            'customer': sale.customer.name if sale.customer else 'Walk-in',
-            'customer_id': sale.customer.id if sale.customer else None,
-            'status': sale.status,
-            'total_amount': decimal_to_float(sale.total_amount),
-            'amount_paid': decimal_to_float(sale.amount_paid),
-            'balance': decimal_to_float(sale.balance),
-            'is_cancelled': sale.is_cancelled,
-        })
-
-    # Get recent purchase orders
-    recent_purchases_qs = get_all_orders().order_by('-purchase_date')[:5]
-    recent_purchase_orders = []
-    for purchase in recent_purchases_qs:
-        recent_purchase_orders.append({
-            'id': purchase.id,
-            'purchase_date': purchase.purchase_date.isoformat(),
-            'supplier': purchase.supplier.name,
-            'supplier_id': purchase.supplier.id,
-            'status': purchase.status,
-            'total_cost': decimal_to_float(purchase.total_cost),
-            'note': purchase.note,
-        })
-
-    # Get recent expenses
-    recent_expenses_qs = get_all_expenses().order_by('-date')[:5]
-    recent_expenses = []
-    for expense in recent_expenses_qs:
-        recent_expenses.append({
-            'id': expense.id,
-            'date': expense.date.isoformat(),
-            'amount': decimal_to_float(expense.amount),
-            'description': expense.description,
-            'category': expense.category.name if expense.category else None,
-            'category_id': expense.category.id if expense.category else None,
-            'store': expense.store.name,
-            'store_id': expense.store.id,
-            'reference': expense.reference,
-        })
+    # Lists for the dashboard templates. They are passed as model objects /
+    # value rows because the templates read related fields and format dates
+    # (e.g. sale.customer.name, purchase.supplier.name, expense.date|date).
+    from app.models.transactions import Sales, SalesItem, PurchaseOrder
+    top_selling_products = list(
+        SalesItem.objects.filter(order__is_cancelled=False, is_cancelled=False)
+        .values('product__id', 'product__name').annotate(total_sold=Sum('base_quantity'))
+        .order_by('-total_sold')[:5]
+    )
+    low_stock_products = list(get_low_stock_products(limit=8))
+    recent_stock_adjustments = list(get_recent_stock_adjustments(10))
+    # Admin dashboard: everyone's sales; Sales dashboard: this user's
+    recent_sales_transactions = list(
+        Sales.objects.filter(is_cancelled=False).select_related('customer').order_by('-created_at')[:5]
+    )
+    recent_sales = list(
+        Sales.objects.filter(is_cancelled=False, recorded_by=user).select_related('customer').order_by('-created_at')[:5]
+    )
+    recent_purchase_orders = list(PurchaseOrder.objects.select_related('supplier').order_by('-purchase_date', '-id')[:5])
+    recent_expenses = list(get_all_expenses().select_related('category', 'store').order_by('-date', '-id')[:5])
 
     # Get top customers
     top_customers_qs = get_top_customers(limit=5)
@@ -230,7 +152,7 @@ def index_view(request):
         "todays_partially_paid_sales": get_todays_partially_paid_sales(user),
 
         # Products
-        "recent_sales": recent_sales_transactions,
+        "recent_sales": recent_sales,
         "low_stock_products": low_stock_products,
         "low_stock_count": get_low_stock_products(limit=None).count(),
         "top_selling_products": top_selling_products,
@@ -252,6 +174,9 @@ def index_view(request):
         
         # Chart data (JSON serialized)
         "order_stats_json": json.dumps(order_stats),
+        "order_stats": order_stats,   # admin calendar
+        "current_month": date.today(),                      # admin calendar heading
+        "selected_end_date": date.today().isoformat(),      # admin close-day form default
         "sales_chart_data": sales_chart_data,
         "revenue_chart_data": revenue_chart_data,
         "top_categories_chart_json": json.dumps(top_categories_chart),
@@ -265,6 +190,13 @@ def index_view(request):
         "recent_quotations": [],  # Add if you have quotations
         "recent_invoices": [],    # Add if you have invoices
     }
+
+    from app.selectors.dashboard_selectors import get_sales_dashboard_figures, get_stores_dashboard_figures
+    context.update(get_sales_dashboard_figures(user))
+    stores_figures = get_stores_dashboard_figures(user)
+    # weekly_sales on the Stores dashboard is all stores; the Sales dashboard's is this user's
+    context['store_weekly_sales'] = stores_figures.pop('weekly_sales')
+    context.update(stores_figures)
 
     # Dashboard modules logic remains the same
     dashboard_templates = []
