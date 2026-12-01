@@ -536,7 +536,7 @@ def get_item_analysis_data_accurate(start_date, end_date):
         'product__sku',
         'product__category__name'
     ).annotate(
-        quantity_purchased=Sum('quantity'),
+        quantity_purchased=Sum('base_quantity'),
         total_cost=Sum(F('quantity') * F('unit_cost')),
         avg_unit_cost=Avg('unit_cost'),
     ).order_by('-total_cost')[:15]
@@ -887,7 +887,7 @@ def export_purchase_csv(request):
         'product__name',
         'product__category__name'
     ).annotate(
-        quantity_purchased=Sum('quantity'),
+        quantity_purchased=Sum('base_quantity'),
         total_cost=Sum(F('quantity') * F('unit_cost')),
         avg_unit_cost=Avg('unit_cost')
     ).order_by('-total_cost')[:20]
@@ -997,7 +997,7 @@ def export_purchase_csv(request):
         'product__category__name'
     ).annotate(
         total_cost=Sum(F('quantity') * F('unit_cost')),
-        total_items=Sum('quantity'),
+        total_items=Sum('base_quantity'),
         avg_item_cost=Avg('unit_cost')
     ).order_by('-total_cost')
     
@@ -1906,7 +1906,7 @@ def export_purchase_excel(request):
         'product__name',
         'product__category__name'
     ).annotate(
-        quantity_purchased=Sum('quantity'),
+        quantity_purchased=Sum('base_quantity'),
         total_cost=Sum(F('quantity') * F('unit_cost')),
         avg_unit_cost=Avg('unit_cost')
     ).order_by('-total_cost')
@@ -2203,7 +2203,7 @@ def sales_details(request):
     # ─── 4. Annotate each sale with item counts for the table ──────────────────
 
     qs = qs.annotate(
-        total_quantity=Sum('items__quantity'),
+        total_quantity=Sum('items__base_quantity'),
     )
 
     # ─── 5. Aggregate KPI metrics ───────────────────────────────────────────────
@@ -2237,7 +2237,7 @@ def sales_details(request):
     total_units_sold = (
         SalesItem.objects
         .filter(order_id__in=sale_ids)
-        .aggregate(total=Sum('quantity'))['total'] or 0
+        .aggregate(total=Sum('base_quantity'))['total'] or 0
     )
 
     # New customers: customers whose first sale falls within the filtered period
@@ -2292,7 +2292,7 @@ def sales_details(request):
         SalesItem.objects
         .filter(order_id__in=sale_ids, is_cancelled=False)
         .values('product__id', 'product__name')
-        .annotate(quantity=Sum('quantity'))
+        .annotate(quantity=Sum('base_quantity'))
         .order_by('-quantity')[:10]
     )
     top_products = [
@@ -2482,7 +2482,7 @@ def export_sales_csv(request):
     ).values(
         'product__name', 'product__sku', 'product__category__name'
     ).annotate(
-        units_sold=Sum('quantity'),
+        units_sold=Sum('base_quantity'),
         revenue=Sum(F('quantity') * F('sale_price'), output_field=DecimalField()),
         avg_price=Avg('sale_price')
     ).order_by('-revenue')
@@ -2927,7 +2927,7 @@ def export_sales_pdf(request):
     ).values(
         'product__name', 'product__sku'
     ).annotate(
-        total_qty=Sum('quantity'),
+        total_qty=Sum('base_quantity'),
         total_revenue=Sum(F('quantity') * F('sale_price')),
         transactions=Count('order', distinct=True)
     ).order_by('-total_revenue')[:10]
@@ -3268,7 +3268,7 @@ def export_sales_excel(request):
     ).values(
         'product__name', 'product__sku', 'product__category__name'
     ).annotate(
-        units_sold=Sum('quantity'),
+        units_sold=Sum('base_quantity'),
         revenue=Sum(F('quantity') * F('sale_price'), output_field=DecimalField()),
         avg_price=Avg('sale_price')
     ).order_by('-revenue')
@@ -6140,6 +6140,23 @@ def export_stockadj_pdf(request):
 # Accounts Receivable
 # ============================================================================
 
+def purchase_cost_per_base_unit(purchase_items):
+    """
+    Average purchase cost of ONE BASE UNIT over these purchase lines,
+    weighted by quantity: sum(quantity x unit_cost) / sum(base_quantity).
+    unit_cost is per the line's chosen unit (e.g. per Carton), so a plain
+    Avg('unit_cost') mixed Carton and Piece prices; COGS multiplies this by
+    base units sold.
+    """
+    totals = purchase_items.aggregate(
+        cost=Sum(F('quantity') * F('unit_cost'), output_field=DecimalField()),
+        base=Sum('base_quantity'),
+    )
+    if not totals['base']:
+        return Decimal('0')
+    return Decimal(totals['cost'] or 0) / Decimal(totals['base'])
+
+
 @login_required
 def financial_details(request):
     end_date = timezone.now().date()
@@ -6200,7 +6217,7 @@ def financial_details(request):
         
         # Get total quantity sold for this product
         product_sales = sales_items.filter(product_id=product_id).aggregate(
-            total_quantity=Sum('quantity'),
+            total_quantity=Sum('base_quantity'),
             total_revenue=Sum(REVENUE_EXPR)
         )
         
@@ -6212,11 +6229,8 @@ def financial_details(request):
             avg_cost_result = PurchaseOrderItem.objects.filter(
                 product_id=product_id,
                 order__purchase_date__lte=end_date  # Purchases up to the report end date
-            ).aggregate(
-                avg_cost=Avg('unit_cost')
             )
-            
-            avg_cost = avg_cost_result['avg_cost'] or Decimal('0')
+            avg_cost = purchase_cost_per_base_unit(avg_cost_result)
             
             # Calculate COGS for this product
             product_cogs = avg_cost * total_quantity_sold
@@ -6270,7 +6284,7 @@ def financial_details(request):
                 product_month_sales = month_sales.filter(
                     product_id=product_id
                 ).aggregate(
-                    quantity=Sum('quantity')
+                    quantity=Sum('base_quantity')
                 )
                 
                 quantity_sold = product_month_sales['quantity'] or 0
@@ -6283,10 +6297,8 @@ def financial_details(request):
                         # Fallback to average purchase cost
                         avg_cost_result = PurchaseOrderItem.objects.filter(
                             product_id=product_id
-                        ).aggregate(
-                            avg_cost=Avg('unit_cost')
                         )
-                        avg_cost = avg_cost_result['avg_cost'] or Decimal('0')
+                        avg_cost = purchase_cost_per_base_unit(avg_cost_result)
                     
                     month_cogs += avg_cost * quantity_sold
         
@@ -6323,7 +6335,7 @@ def financial_details(request):
         'product__category__id', 'product__category__name'
     ).annotate(
         revenue=Sum(REVENUE_EXPR),
-        quantity=Sum('quantity')
+        quantity=Sum('base_quantity')
     ).order_by('-revenue')
     
     for cat_data in sales_by_category:
@@ -6349,7 +6361,7 @@ def financial_details(request):
                     product_id=product_id,
                     product__category_id=category_id
                 ).aggregate(
-                    quantity=Sum('quantity')
+                    quantity=Sum('base_quantity')
                 )
                 
                 product_quantity = product_sales['quantity'] or 0
@@ -6362,10 +6374,8 @@ def financial_details(request):
                         # Fallback to average purchase cost
                         avg_cost_result = PurchaseOrderItem.objects.filter(
                             product_id=product_id
-                        ).aggregate(
-                            avg_cost=Avg('unit_cost')
                         )
-                        avg_cost = avg_cost_result['avg_cost'] or Decimal('0')
+                        avg_cost = purchase_cost_per_base_unit(avg_cost_result)
                     
                     category_cogs += avg_cost * product_quantity
         
@@ -6398,7 +6408,7 @@ def financial_details(request):
         'product__id', 'product__name', 'product__sku'
     ).annotate(
         revenue=Sum(REVENUE_EXPR),
-        quantity=Sum('quantity'),
+        quantity=Sum('base_quantity'),
         avg_price=Avg('sale_price')
     ).order_by('-revenue')[:10]
     
@@ -6419,10 +6429,8 @@ def financial_details(request):
                 # Calculate using average cost
                 avg_cost_result = PurchaseOrderItem.objects.filter(
                     product_id=product_id
-                ).aggregate(
-                    avg_cost=Avg('unit_cost')
                 )
-                avg_cost = avg_cost_result['avg_cost'] or Decimal('0')
+                avg_cost = purchase_cost_per_base_unit(avg_cost_result)
                 product_cogs = avg_cost * quantity
         
         # If still no COGS, use estimated
@@ -7668,7 +7676,7 @@ def reorder_details(request):
             product=inventory.product,
             order__sale_date__gte=thirty_days_ago,
             order__store=inventory.store
-        ).aggregate(total_quantity=Sum('quantity'))['total_quantity'] or 0
+        ).aggregate(total_quantity=Sum('base_quantity'))['total_quantity'] or 0
         
         avg_daily_sales = total_sales / 30 if total_sales > 0 else 0
         
@@ -7725,7 +7733,7 @@ def reorder_details(request):
             product=inventory.product,
             order__sale_date__gte=thirty_days_ago,
             order__store=inventory.store
-        ).aggregate(total_quantity=Sum('quantity'))['total_quantity'] or 0
+        ).aggregate(total_quantity=Sum('base_quantity'))['total_quantity'] or 0
         
         if sales_last_month > 20:
             urgency = 'critical'

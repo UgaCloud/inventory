@@ -222,7 +222,7 @@ def get_top_selling_products(limit=5):
             order__is_cancelled=False  # Exclude items from cancelled sales
         )
         .values("product__id", "product__name")
-        .annotate(total_sold=Sum("quantity"))
+        .annotate(total_sold=Sum("base_quantity"))
         .order_by("-total_sold")[:limit]
     )
 

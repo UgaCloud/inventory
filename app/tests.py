@@ -860,3 +860,26 @@ class ReceiptNumberTests(TestCase):
         self.assertEqual(len(calls), 2)
         self.assertNotEqual(second.receipt_no, first.receipt_no)
         self.assertEqual(Sales.objects.count(), 2)
+
+
+class ReportBaseUnitTests(TestCase):
+    """Report quantity totals and COGS cost are in base units."""
+
+    setUp = PurchaseCostUnitTests.setUp
+    add = PurchaseCostUnitTests.add
+
+    def test_items_sold_total_is_in_base_units(self):
+        from app.selectors.sales_selectors import get_total_items_sold, get_top_selling_products
+        self.add(self.carton, 5, 1000)                      # 50 pieces in stock
+        sale = Sales.objects.create(store=self.store, recorded_by=self.user, total_amount=0, balance=0)
+        SalesItem.objects.create(order=sale, product=self.p, unit=self.carton, quantity=2, sale_price=1000)
+        SalesItem.objects.create(order=sale, product=self.p, unit=self.piece, quantity=3, sale_price=100)
+        self.assertEqual(get_total_items_sold(), 23)        # was 5 (2 cartons + 3 pieces)
+        self.assertEqual(get_top_selling_products()[0]['total_sold'], 23)
+
+    def test_purchase_cost_per_base_unit_weights_by_quantity(self):
+        from app.views.reports.inventory_reports import purchase_cost_per_base_unit
+        self.add(self.carton, 2, 1000)                      # 20 pieces for 2000
+        self.add(self.piece, 10, 80)                        # 10 pieces for 800
+        cost = purchase_cost_per_base_unit(PurchaseOrderItem.objects.filter(product=self.p))
+        self.assertEqual(cost.quantize(Decimal('0.01')), Decimal('93.33'))   # 2800 / 30, was avg(1000, 80)
