@@ -782,3 +782,37 @@ class ModelPropertyTests(TestCase):
 
     def test_batch_total_inventory_value_is_its_store(self):
         self.assertEqual(self.batch.total_inventory_value, 5000)
+
+
+class ModuleAccessTests(TestCase):
+    """Roles are enforced on the server, not just by hiding menu links."""
+
+    def setUp(self):
+        from app.models.human_resource import Role, RoleModule, UserProfile
+        self.Role = Role
+        self.sales_role = Role.objects.create(name='Sales Person')
+        RoleModule.objects.create(role=self.sales_role, module_id=4, module_name='Sales')
+        self.admin_role = Role.objects.create(name='Admin', is_superuser=True)
+        self.user = User.objects.create_user('seller', 's@example.com', 'pw')
+        profile, _ = UserProfile.objects.get_or_create(user=self.user)
+        profile.roles.add(self.sales_role)
+        self.profile = profile
+        self.client.force_login(self.user)
+
+    def test_page_outside_role_is_forbidden(self):
+        self.assertEqual(self.client.get(reverse('users_list_page')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('purchase_order_list')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('inventory_details')).status_code, 403)
+
+    def test_cannot_assign_self_admin_role(self):
+        r = self.client.post(reverse('role_assign_to_user_page', args=[self.admin_role.pk, self.user.pk]))
+        self.assertEqual(r.status_code, 403)
+        self.assertFalse(self.profile.roles.filter(pk=self.admin_role.pk).exists())
+
+    def test_page_inside_role_and_dashboard_are_allowed(self):
+        self.assertEqual(self.client.get(reverse('sales_list')).status_code, 200)
+        self.assertEqual(self.client.get(reverse('index_page')).status_code, 200)
+
+    def test_superuser_is_not_restricted(self):
+        self.client.force_login(User.objects.create_superuser('boss', 'b@example.com', 'pw'))
+        self.assertEqual(self.client.get(reverse('users_list_page')).status_code, 200)
