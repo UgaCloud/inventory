@@ -187,30 +187,13 @@ def index_view(request):
             'total': decimal_to_float(stat['total']),
         })
 
-    # Prepare chart data for sales vs purchases
-    # Get actual data for last 30 days
-    end_date = date.today()
-    start_date = end_date - timedelta(days=30)
-    
-    # You would implement these functions or use existing ones
-    # For now using sample data structure
-    sales_chart_data = {
-        'labels': [],
-        'purchases': [],
-        'sales': [],
-    }
-    
-    # Generate last 30 days labels
-    for i in range(30):
-        current_date = start_date + timedelta(days=i)
-        sales_chart_data['labels'].append(current_date.strftime('%d %b'))
-
-    # Prepare revenue vs expense chart data
-    revenue_chart_data = {
-        'labels': ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
-        'revenue': [],  # Populate with actual monthly revenue
-        'expenses': [], # Populate with actual monthly expenses
-    }
+    # Real data for the dashboard charts and the cards' trend badges
+    from app.selectors.dashboard_selectors import (
+        get_month_to_date_changes, get_sales_purchases_last_12_months,
+        get_revenue_expenses_for_year, get_first_time_vs_returning_customers,
+    )
+    sales_chart_data = get_sales_purchases_last_12_months()
+    revenue_chart_data = get_revenue_expenses_for_year()
 
     # Prepare top categories chart
     top_categories_chart = {
@@ -218,11 +201,7 @@ def index_view(request):
         'data': [c['total_sales'] for c in top_categories],
     }
 
-    # Prepare customer chart data
-    customer_chart_data = {
-        'first_time': 5500,  # Replace with actual data
-        'return': 3500,       # Replace with actual data
-    }
+    customer_chart_data = get_first_time_vs_returning_customers(days=30)
 
     context = {
         "organization_details": get_organization_settings(),
@@ -273,10 +252,11 @@ def index_view(request):
         
         # Chart data (JSON serialized)
         "order_stats_json": json.dumps(order_stats),
-        "sales_chart_data_json": json.dumps(sales_chart_data),
-        "revenue_chart_data_json": json.dumps(revenue_chart_data),
+        "sales_chart_data": sales_chart_data,
+        "revenue_chart_data": revenue_chart_data,
         "top_categories_chart_json": json.dumps(top_categories_chart),
-        "customer_chart_data_json": json.dumps(customer_chart_data),
+        "customer_chart_data": customer_chart_data,
+        "trends": get_month_to_date_changes(),
 
         # Recent Transactions
         "recent_sales_transactions": recent_sales_transactions,

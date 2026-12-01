@@ -1204,3 +1204,55 @@ class DashboardValueTests(TestCase):
         r = self.client.get('/')
         self.assertEqual(r.context['total_sale_orders'], 1)       # Sales dashboard: mine
         self.assertEqual(r.context['total_sale_orders_all'], 2)   # Admin dashboard: everyone
+
+
+class DashboardChartTests(TestCase):
+    """Dashboard charts and trend badges come from real data, not placeholders."""
+
+    setUp = SaleStockUnitConversionTests.setUp
+
+    def sale(self, day, amount, customer=None):
+        s = Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=amount, balance=0,
+                                 amount_paid=amount, customer=customer)
+        Sales.objects.filter(pk=s.pk).update(sale_date=day)   # sale_date is auto_now_add
+        return s
+
+    def test_month_to_date_change(self):
+        from datetime import date
+        from app.selectors.dashboard_selectors import get_month_to_date_changes
+        self.sale(date(2026, 5, 10), 1000)
+        self.sale(date(2026, 5, 25), 9999)      # after the 20th: not in the comparison window
+        self.sale(date(2026, 6, 15), 1500)
+        t = get_month_to_date_changes(today=date(2026, 6, 20))
+        self.assertEqual(t['sales'], 50.0)
+        self.assertIsNone(t['expenses'])        # nothing last month -> no badge
+
+    def test_month_to_date_clamps_short_months(self):
+        from datetime import date
+        from app.selectors.dashboard_selectors import get_month_to_date_changes
+        self.assertIn('01 Feb–28 Feb', get_month_to_date_changes(today=date(2026, 3, 31))['period'])
+
+    def test_monthly_series_and_customer_split(self):
+        from datetime import date
+        from app.models.customers import Customer
+        from app.selectors.dashboard_selectors import (
+            get_sales_purchases_last_12_months, get_revenue_expenses_for_year,
+            get_first_time_vs_returning_customers)
+        old, new = Customer.objects.create(name='Old'), Customer.objects.create(name='New')
+        self.sale(date(2026, 1, 5), 100, old)
+        self.sale(date(2026, 6, 10), 200, old)
+        self.sale(date(2026, 6, 12), 300, new)
+        year = get_revenue_expenses_for_year(2026)
+        self.assertEqual(year['revenue'][0], 100)
+        self.assertEqual(year['revenue'][5], 500)
+        self.assertEqual(year['total_revenue'], 600)
+        last12 = get_sales_purchases_last_12_months(today=date(2026, 6, 30))
+        self.assertEqual(last12['labels'][-1], 'Jun 2026')
+        self.assertEqual(last12['total_sales'], 600)
+        split = get_first_time_vs_returning_customers(30, today=date(2026, 6, 30))
+        self.assertEqual((split['first_time'], split['returning']), (1, 1))
+
+    def test_dashboard_has_no_placeholder_figures(self):
+        html = self.client.get('/').content.decode()
+        for fake in ['+22%', '-22%', '5.5K', '3.5K', '[5500, 3500]', '>2021<']:
+            self.assertNotIn(fake, html)

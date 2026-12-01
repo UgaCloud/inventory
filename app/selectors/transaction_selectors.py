@@ -327,24 +327,33 @@ def get_pending_stock_adjustments_count():
     return StockAdjustment.objects.filter(status="pending").count()
 
 
-def get_total_revenue():
-    """Revenue is what was sold (non-cancelled sales); costs are not deducted here."""
-    return Sales.objects.filter(is_cancelled=False).aggregate(total=Sum("total_amount"))["total"] or 0
+def get_total_revenue(start=None, end=None):
+    """Revenue is what was sold (non-cancelled sales); costs are not deducted here.
+    Optional start/end (inclusive) limit it to sales made in that period."""
+    qs = Sales.objects.filter(is_cancelled=False)
+    if start:
+        qs = qs.filter(sale_date__gte=start)
+    if end:
+        qs = qs.filter(sale_date__lte=end)
+    return qs.aggregate(total=Sum("total_amount"))["total"] or 0
 
 
-def get_total_cogs():
+def get_total_cogs(start=None, end=None):
     """
     Cost of goods sold: base units sold (active lines of non-cancelled sales)
     x each product's average purchase cost per base unit, the same method as
     the reports' purchase_cost_per_base_unit. Products with no purchase
-    history count at zero cost.
+    history count at zero cost. Optional start/end limit it to sales made in
+    that period (the cost per unit is still the all-time average).
     """
     from decimal import Decimal
     from django.db.models import DecimalField
-    sold = dict(
-        SalesItem.objects.filter(order__is_cancelled=False, is_cancelled=False)
-        .values_list("product_id").annotate(q=Sum("base_quantity"))
-    )
+    lines = SalesItem.objects.filter(order__is_cancelled=False, is_cancelled=False)
+    if start:
+        lines = lines.filter(order__sale_date__gte=start)
+    if end:
+        lines = lines.filter(order__sale_date__lte=end)
+    sold = dict(lines.values_list("product_id").annotate(q=Sum("base_quantity")))
     costs = (
         PurchaseOrderItem.objects.filter(product_id__in=sold.keys())
         .values("product_id")
@@ -360,9 +369,13 @@ def get_total_cogs():
     return total
 
 
-def get_net_profit():
-    """Sales - cost of goods sold - expenses."""
+def get_net_profit(start=None, end=None):
+    """Sales - cost of goods sold - expenses (optionally within start/end)."""
     from decimal import Decimal
-    total_expenses = Expense.objects.aggregate(total=Sum("amount"))["total"] or 0
-    return Decimal(get_total_revenue()) - get_total_cogs() - Decimal(total_expenses)
-
+    expenses = Expense.objects.all()
+    if start:
+        expenses = expenses.filter(date__gte=start)
+    if end:
+        expenses = expenses.filter(date__lte=end)
+    total_expenses = expenses.aggregate(total=Sum("amount"))["total"] or 0
+    return Decimal(get_total_revenue(start, end)) - get_total_cogs(start, end) - Decimal(total_expenses)
