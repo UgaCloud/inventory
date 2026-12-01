@@ -95,8 +95,8 @@ MENU_MODULE_MAP = {
     'designation_page': 5,
     'edit_designation_page': 5,
     
-    # Finance - Module 6: no pages of its own; expenses are 14, bank and
-    # cash flow are 16 (they used to be listed here too, but were overridden)
+    # Finance - Module 6: no pages of its own; it grants all of 14 (expenses)
+    # and 16 (bank, cash flow) through MODULE_UMBRELLAS below
     
     # User Management - Module 7
     'users_list_page': 7,
@@ -205,6 +205,13 @@ MENU_MODULE_MAP = {
     'close_day': 16,
 }
 
+# A module that also grants other modules' pages. Finance (6) has no pages
+# of its own: it covers everything in the Finance menu, i.e. Expense
+# Management (14) and Accounting (16). Those can still be granted alone.
+MODULE_UMBRELLAS = {
+    6: {14, 16},
+}
+
 def get_module_id_for_url(url_name):
     """Get module ID for a given URL name"""
     return MENU_MODULE_MAP.get(url_name)
@@ -226,8 +233,9 @@ def user_has_module_access(user, module_id):
         profile = user.profile
         if profile:
             # RBAC 2.0: Use effective_modules (union of all role modules)
-            effective = profile.effective_modules
-            return module_id in effective
+            effective = set(profile.effective_modules)
+            return module_id in effective or any(
+                module_id in MODULE_UMBRELLAS.get(m, ()) for m in effective)
     except AttributeError:
         pass
     

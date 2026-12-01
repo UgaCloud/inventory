@@ -1026,3 +1026,36 @@ class PurchasePdfExportTests(TestCase):
     def test_report_page_pdf_links_to_server_export(self):
         r = self.client.get(reverse('purchase_details'))
         self.assertContains(r, reverse('export_purchase_pdf'))
+
+
+class FinanceModuleTests(TestCase):
+    """Finance (6) grants the whole Finance menu: expenses (14) and accounting (16)."""
+
+    def login_with_modules(self, *module_ids):
+        from app.models.human_resource import Role, RoleModule, UserProfile
+        role = Role.objects.create(name='R' + ''.join(map(str, module_ids)))
+        for m in module_ids:
+            RoleModule.objects.create(role=role, module_id=m, module_name=str(m))
+        user = User.objects.create_user('u' + role.name, 'u@example.com', 'pw')
+        profile, _ = UserProfile.objects.get_or_create(user=user)
+        profile.roles.add(role)
+        self.client.force_login(user)
+
+    def test_finance_opens_expense_and_accounting_pages(self):
+        self.login_with_modules(6)
+        for name in ('expense_list', 'expensecategory_list', 'bankaccount_list',
+                     'banktransaction_list', 'cashflow_list'):
+            with self.subTest(name=name):
+                self.assertEqual(self.client.get(reverse(name)).status_code, 200)
+        self.assertEqual(self.client.get(reverse('sales_list')).status_code, 403)
+
+    def test_expense_module_alone_does_not_open_accounting(self):
+        self.login_with_modules(14)
+        self.assertEqual(self.client.get(reverse('expense_list')).status_code, 200)
+        self.assertEqual(self.client.get(reverse('bankaccount_list')).status_code, 403)
+
+    def test_sidebar_shows_finance_menu_for_finance_module(self):
+        self.login_with_modules(6)
+        r = self.client.get(reverse('index_page'))
+        self.assertContains(r, reverse('cashflow_list'))
+        self.assertContains(r, reverse('expense_list'))
