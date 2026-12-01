@@ -780,6 +780,9 @@ class TransferRequestItem(models.Model):
     
     def get_available_stock(self):
         """Get available stock in the source store (in base units)"""
+        # List views may preload this for a whole page of items in one query
+        if getattr(self, '_available_stock', None) is not None:
+            return self._available_stock
         if not hasattr(self, 'transfer_request') or not self.transfer_request.from_store:
             return 0
         

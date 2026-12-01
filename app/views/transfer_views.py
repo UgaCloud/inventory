@@ -11,7 +11,7 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from django.core.paginator import Paginator, PageNotAnInteger, EmptyPage
-from django.db.models import Sum, Q
+from django.db.models import Sum, Q, Count
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 from django.core.paginator import Paginator as BasePaginator
@@ -534,18 +534,20 @@ def stock_transfer_update(request, transfer_id):
 @login_required
 def transfer_request_list(request):
     sync_transfer_request_statuses_with_transfers()
-    requests = get_all_transfer_requests()
+    requests = get_all_transfer_requests().select_related(
+        'from_store', 'to_store', 'requested_by', 'department'
+    ).prefetch_related(
+        Prefetch('items', queryset=TransferRequestItem.objects.select_related('product'))
+    )
     departments = Department.objects.filter(is_active=True)
     stores = StoreLocation.objects.filter(is_active=True)
     
+    counts_by_status = dict(
+        TransferRequest.objects.order_by().values_list('status').annotate(n=Count('id'))
+    )
     status_counts = {
-        'pending': requests.filter(status='pending').count(),
-        'approved': requests.filter(status='approved').count(),
-        'in_transit': requests.filter(status='in_transit').count(),
-        'completed': requests.filter(status='completed').count(),
-        'rejected': requests.filter(status='rejected').count(),
-        'cancelled': requests.filter(status='cancelled').count(),
-        'fulfilled': requests.filter(status='fulfilled').count(),
+        status: counts_by_status.get(status, 0)
+        for status in ('pending', 'approved', 'in_transit', 'completed', 'rejected', 'cancelled', 'fulfilled')
     }
 
     status_filter = request.GET.get('status', 'all')
@@ -561,15 +563,18 @@ def transfer_request_list(request):
     except EmptyPage:
         requests = paginator.page(paginator.num_pages)
 
-    request_summaries = []
-    for req in requests:
-        request_summaries.append({
-            'id': req.id,
-            'conversion_summary': req.conversion_factor_summary[:200] + "..." if len(req.conversion_factor_summary) > 200 else req.conversion_factor_summary,
-            'total_base_units': req.total_requested_items,
-            'can_approve': req.can_approve,
-            'conversion_details': req.conversion_factor_details
-        })
+    # Stock levels for every item on this page in one query, so can_approve
+    # doesn't look up Inventory once per item.
+    page_items = [item for req in requests for item in req.items.all()]
+    stock = {
+        (row['product_id'], row['store_id']): row['quantity_in_stock']
+        for row in Inventory.objects.filter(
+            product_id__in={item.product_id for item in page_items},
+            store_id__in={req.from_store_id for req in requests},
+        ).values('product_id', 'store_id', 'quantity_in_stock')
+    }
+    for item in page_items:
+        item._available_stock = stock.get((item.product_id, item.transfer_request.from_store_id), 0)
 
     context = {
         'requests': requests,
@@ -579,7 +584,6 @@ def transfer_request_list(request):
         'current_status': status_filter,
         'form': TransferRequestForm(request=request),
         'formset': TransferRequestItemFormSet(),
-        'request_summaries': request_summaries,
     }
     return render(request, 'transfers/transfer_request_list.html', context)
 

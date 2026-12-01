@@ -132,7 +132,6 @@
             </thead>
             <tbody>
               {% for request in requests %}
-              {% with summary=request_summaries|dict_key:request.id %}
               <tr id="transfer-request-row-{{ request.id }}" data-request-id="{{ request.id }}" data-status="{{ request.status }}" 
                   class="{% if request.priority == 'urgent' and request.status == 'pending' %}table-warning{% endif %}
                          {% if not request.can_approve and request.status == 'pending' %}table-danger{% endif %}">
@@ -305,7 +304,6 @@
                   </div>
                 </td>
               </tr>
-              {% endwith %}
               {% empty %}
               <tr>
                 <td colspan="10" class="text-center py-5">
