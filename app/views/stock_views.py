@@ -959,6 +959,8 @@ def get_purchase_order_api(request, order_id):
             'recorded_by': order.recorded_by,
             'note': order.note,
             'total_cost': float(order.total_cost) if order.total_cost else 0,
+            'amount_paid': float(order.amount_paid or 0),
+            'payment_method_id': order.payment_method_id,
         }
         
         # Prepare items data

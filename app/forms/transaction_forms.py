@@ -28,6 +28,11 @@ class PurchaseOrderForm(forms.ModelForm):
         # Set initial status to PENDING for new orders
         if not self.instance.pk:
             self.fields['status'].initial = 'PENDING'
+        self.fields['amount_paid'].required = False
+        self.fields['payment_method'].queryset = PaymentMethod.objects.filter(is_active=True)
+
+    def clean_amount_paid(self):
+        return self.cleaned_data.get('amount_paid') or 0
 
     def clean(self):
         cleaned_data = super().clean()
@@ -35,6 +40,11 @@ class PurchaseOrderForm(forms.ModelForm):
         purchase_date = cleaned_data.get('purchase_date')
         if expected_date and purchase_date and expected_date < purchase_date:
             raise forms.ValidationError("Expected date cannot be before purchase date.")
+        paid = cleaned_data.get('amount_paid') or 0
+        if paid < 0:
+            self.add_error('amount_paid', 'Amount paid cannot be negative.')
+        elif paid > 0 and not cleaned_data.get('payment_method'):
+            self.add_error('payment_method', 'Choose how the supplier was paid.')
         return cleaned_data
 
 class PurchaseOrderItemForm(forms.ModelForm):

@@ -38,7 +38,7 @@
   <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
     <div>
       <h5 class="card-title mb-0">Close the Day</h5>
-      <p class="fs-12 text-muted mb-0">Count the cash in the till; it's checked against cash sales, customers' cash payments, refunds and cash expenses.</p>
+      <p class="fs-12 text-muted mb-0">Count the cash in the till; it's checked against everything recorded as paid in cash: sales, customers' payments, refunds, expenses, supplier payments and banking.</p>
     </div>
     <a href="{% url 'daily_cash_list' %}" class="fs-13 fw-medium text-decoration-underline">Past summaries</a>
   </div>
@@ -1222,10 +1222,13 @@
           ["+ Customers' cash payments", ugx(s.customer_payments)],
           ['− Refunds (cancelled cash sales)', ugx(s.refunds)],
           ['− Cash expenses', ugx(s.expenses)],
+          ['− Cash paid to suppliers', ugx(s.purchases)]
+        ].concat(s.from_bank ? [['+ Cash withdrawn from the bank', ugx(s.from_bank)]] : [],
+                 s.to_bank ? [['− Cash taken to the bank', ugx(s.to_bank)]] : []).concat([
           ['<strong>Expected in till</strong>', '<strong>' + ugx(s.expected) + '</strong>'],
           ['<strong>Counted</strong>', '<strong>' + ugx(s.counted) + '</strong>'],
           ['<strong>Difference</strong>', '<strong>' + diffText + '</strong>']
-        ];
+        ]);
         var html = '<div class="alert ' + (diff === 0 ? 'alert-success' : 'alert-warning') + ' mb-0">'
           + '<div class="fw-medium mb-2">' + esc(s.store) + ' closed for ' + esc(s.date) + '</div>'
           + '<table class="table table-sm mb-0 bg-transparent" style="max-width:460px">'

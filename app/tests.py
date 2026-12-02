@@ -1642,7 +1642,8 @@ class DailyCashSummaryTests(TestCase):
         from django.utils import timezone
         from app.services.daily_cash import compute_day
         sale = self.sale(800, self.cash)
-        Sales.objects.filter(pk=sale.pk).update(is_cancelled=True, cancelled_at=timezone.now())
+        ok, msg = sale.cancel_sale(self.admin, 'test')
+        self.assertTrue(ok, msg)
         figures = compute_day(self.store, self.today)
         self.assertEqual((figures.cash_sales, figures.refunds, figures.expected), (800, 800, 0))
 
@@ -1729,3 +1730,128 @@ class DailyCashSummaryTests(TestCase):
         auto = DailyCashSummary.objects.get(store=self.store, date=self.yesterday)
         self.assertFalse(auto.cash_counted)
         self.assertEqual(DailyCashSummary.objects.get(store=self.other).closing_balance, 1234)
+
+
+class CashFlowTests(DailyCashSummaryTests.__base__):
+    """Cash flow = money actually received / paid (app/services/cash_flows.py)."""
+
+    setUp = DailyCashSummaryTests.setUp
+    sale = DailyCashSummaryTests.sale
+
+    def entries(self, source=None):
+        from app.models.finance import CashFlow
+        qs = CashFlow.objects.all()
+        if source:
+            qs = qs.filter(source=source)
+        return sorted((e.store.name if e.store else None, e.payment_method.name if e.payment_method else None,
+                       int(e.amount)) for e in qs)
+
+    def test_credit_sale_counts_what_was_paid_then_later_payment(self):
+        from app.services.customer_transactions import allocate_bulk_payment_to_sales
+        credit = self.sale(400, self.cash, total=1000, customer=self.customer)
+        self.assertEqual(self.entries('sale'), [('Alpha', 'Cash', 400)])
+        allocate_bulk_payment_to_sales(self.customer, 600, self.momo)
+        credit.refresh_from_db()
+        self.assertEqual(credit.amount_paid, 1000)
+        self.assertEqual(self.entries('sale'), [('Alpha', 'Cash', 400)])        # still what was paid at the sale
+        self.assertEqual(self.entries('payment'), [('Alpha', 'Mobile Money', 600)])
+
+    def test_payment_split_over_stores_and_unallocated_payment_has_no_store(self):
+        from app.models.customers import Payment, PaymentAllocation
+        a = self.sale(0, self.cash, total=500, customer=self.customer)
+        b = self.sale(0, self.cash, total=300, store=self.other, customer=self.customer)
+        p = Payment.objects.create(customer=self.customer, amount=900, payment_method=self.cash)
+        PaymentAllocation.objects.create(payment=p, sale=a, amount=500)
+        PaymentAllocation.objects.create(payment=p, sale=b, amount=300)
+        # The unallocated 100 goes with the store that got most of it
+        self.assertEqual(self.entries('payment'), [('Alpha', 'Cash', 600), ('Beta', 'Cash', 300)])
+        p.delete()
+        lone = Payment.objects.create(customer=self.customer, amount=70, payment_method=self.cash)
+        self.assertEqual(self.entries('payment'), [(None, 'Cash', 70)])
+        lone.delete()
+        self.assertEqual(self.entries('payment'), [])
+
+    def test_sale_payment_is_not_counted_twice(self):
+        from app.models.customers import Payment
+        sale = self.sale(800, self.cash, customer=self.customer)
+        Payment.objects.create(customer=self.customer, amount=800, payment_method=self.cash,
+                               reference=sale.receipt_no)
+        self.assertEqual(self.entries(), [('Alpha', 'Cash', 800)])
+
+    def test_cancelled_sale_refunds_what_was_paid_and_deleting_removes_entries(self):
+        sale = self.sale(300, self.cash, total=1000)
+        sale.cancel_sale(self.admin, 'wrong item')
+        self.assertEqual(self.entries(), [('Alpha', 'Cash', -300), ('Alpha', 'Cash', 300)])
+        sale.delete()
+        self.assertEqual(self.entries(), [])
+
+    def test_purchase_order_counts_what_was_paid(self):
+        from app.models.suppliers import Supplier
+        from app.models.transactions import PurchaseOrder
+        from app.services.daily_cash import compute_day
+        supplier = Supplier.objects.create(name='Acme')
+        po = PurchaseOrder.objects.create(supplier=supplier, store=self.store, status='PENDING',
+                                          recorded_by='boss', total_cost=5000)
+        self.assertEqual(self.entries('purchase'), [])                        # nothing paid yet
+        po.amount_paid, po.payment_method = 2000, self.cash
+        po.save()
+        self.assertEqual(self.entries('purchase'), [('Alpha', 'Cash', -2000)])
+        self.assertEqual(compute_day(self.store, self.today).purchases, 2000)
+        po.delete()
+        self.assertEqual(self.entries('purchase'), [])
+
+    def test_purchase_order_form_needs_a_method_when_something_was_paid(self):
+        from app.forms.transaction_forms import PurchaseOrderForm
+        from app.models.suppliers import Supplier
+        supplier = Supplier.objects.create(name='Acme')
+        data = {'supplier': supplier.pk, 'store': self.store.pk, 'status': 'PENDING', 'total_cost': '0',
+                'amount_paid': '1000'}
+        form = PurchaseOrderForm(data)
+        self.assertFalse(form.is_valid())
+        self.assertIn('payment_method', form.errors)
+        form = PurchaseOrderForm(dict(data, amount_paid=''))
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data['amount_paid'], 0)
+
+    def test_bank_deposit_from_till_moves_cash_to_bank(self):
+        from app.models.finance import BankAccount, BankTransaction, PaymentMethod
+        from app.services.daily_cash import compute_day
+        PaymentMethod.objects.create(name='Bank')
+        account = BankAccount.objects.create(name='Main', account_number='1', bank_name='DFCU')
+        BankTransaction.objects.create(bank_account=account, store=self.store, amount=3000,
+                                       transaction_type='DEPOSIT', money_source='TILL', user='boss')
+        self.assertEqual(self.entries('bank'), [('Alpha', 'Bank', 3000), ('Alpha', 'Cash', -3000)])
+        self.assertEqual(compute_day(self.store, self.today).to_bank, 3000)
+        BankTransaction.objects.create(bank_account=account, store=self.store, amount=500,
+                                       transaction_type='DEPOSIT', money_source='EXTERNAL', user='boss')
+        self.assertEqual(compute_day(self.store, self.today).expected, -3000)  # new money doesn't touch the till
+
+    def test_bank_form_asks_where_deposit_money_came_from(self):
+        from app.forms.finance_forms import BankTransactionForm
+        from app.models.finance import BankAccount
+        account = BankAccount.objects.create(name='Main', account_number='1', bank_name='DFCU')
+        data = {'bank_account': account.pk, 'store': self.store.pk, 'amount': '100',
+                'transaction_type': 'DEPOSIT', 'user': 'boss'}
+        form = BankTransactionForm(data)
+        self.assertFalse(form.is_valid())
+        self.assertIn('money_source', form.errors)
+        self.assertTrue(BankTransactionForm(dict(data, money_source='TILL')).is_valid())
+        charge = BankTransactionForm(dict(data, transaction_type='CHARGE'))
+        self.assertTrue(charge.is_valid(), charge.errors)
+        self.assertEqual(charge.cleaned_data['money_source'], 'EXTERNAL')
+
+    def test_expense_entry_follows_edits(self):
+        from app.models.expense import Expense
+        e = Expense.objects.create(store=self.store, amount=200, user='boss', payment_method=self.cash)
+        e.refresh_from_db()
+        self.assertIsNotNone(e.related_cashflow)
+        e.amount = 250
+        e.save()
+        self.assertEqual(self.entries('expense'), [('Alpha', 'Cash', -250)])
+
+    def test_cash_flow_page(self):
+        self.sale(400, self.cash, total=1000)
+        self.client.force_login(self.admin)
+        r = self.client.get(reverse('cashflow_list'), {'payment_method': self.cash.pk})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual((r.context['money_in'], r.context['money_out']), (400, 0))

@@ -168,7 +168,7 @@ def sync_sale_finance(sale, old_customer_id=None, create_missing=True):
     """
     Bring the records created alongside a sale in line with the sale as it
     is now (after an edit): the customer's Payment, the CustomerLedger SALE
-    debit and PAYMENT credit, and the CashFlow SALE entry. Previously these
+    debit and PAYMENT credit, and the sale's cash flow entry. Previously these
     were only written when the sale was created, so edits made them drift.
 
     create_missing=False only updates rows that already exist (used when
@@ -176,7 +176,6 @@ def sync_sale_finance(sale, old_customer_id=None, create_missing=True):
     some other way).
     """
     from app.models.customers import Customer, CustomerLedger, Payment
-    from app.models.finance import CashFlow
     from app.signals.customers_signals import update_customer_balance
 
     receipt = sale.receipt_no
@@ -244,9 +243,9 @@ def sync_sale_finance(sale, old_customer_id=None, create_missing=True):
             credit.delete()
             Payment.objects.filter(reference=receipt, customer_id=sale.customer_id).delete()
 
-    # Cash flow recorded for the sale
-    CashFlow.objects.filter(reference=receipt, transaction_type='SALE').update(
-        amount=sale.total_amount, store=sale.store, payment_method=sale.payment_method)
+    # Cash flow recorded for the sale (what was paid at the sale)
+    from app.services.cash_flows import sync_sale
+    sync_sale(sale)
 
     for customer in Customer.objects.filter(pk__in=affected):
         update_customer_balance(customer)
@@ -261,10 +260,9 @@ def reverse_sale_finance(sale):
       longer owes it) and, if anything was paid, a REFUND debit of the
       amount paid (it is treated as refunded). Net effect on the customer
       balance: 0.
-    - CashFlow: a negative SALE entry of the sale total, dated today.
+    - CashFlow: a REFUND entry of what had been paid, dated the cancellation.
     """
     from app.models.customers import Customer, CustomerLedger
-    from app.models.finance import CashFlow
     from app.signals.customers_signals import update_customer_balance
 
     receipt = sale.receipt_no
@@ -286,9 +284,6 @@ def reverse_sale_finance(sale):
         if customer:
             update_customer_balance(customer)
 
-    cancel_ref = f'{receipt}-CANCEL'
-    original = CashFlow.objects.filter(reference=receipt, transaction_type='SALE').first()
-    if original and original.amount and not CashFlow.objects.filter(reference=cancel_ref).exists():
-        CashFlow.objects.create(store=original.store, amount=-original.amount, transaction_type='SALE',
-                                reference=cancel_ref, user=str(sale.cancelled_by or sale.recorded_by),
-                                note=f'Cancelled sale {receipt}', payment_method=original.payment_method)
+    # Cash flow: a refund of what had been paid, dated the cancellation
+    from app.services.cash_flows import sync_sale
+    sync_sale(sale)

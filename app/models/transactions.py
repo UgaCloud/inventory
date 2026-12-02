@@ -22,6 +22,11 @@ class PurchaseOrder(models.Model):
     recorded_by = models.CharField(max_length=50)
     note = models.TextField(blank=True, null=True)  
     total_cost = models.DecimalField(max_digits=16, decimal_places=2, default=0)  
+    # What was paid to the supplier for this order, and how (cash flow
+    # records only what was paid; see app/services/cash_flows.py)
+    amount_paid = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    payment_method = models.ForeignKey("app.PaymentMethod", on_delete=models.SET_NULL, null=True, blank=True,
+                                       related_name='purchase_orders')
     # True while this order's lines are in inventory. Set when the order is
     # marked RECEIVED, cleared when it goes back to PENDING (item 13).
     stock_received = models.BooleanField(default=False, editable=False)

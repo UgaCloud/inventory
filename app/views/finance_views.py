@@ -8,7 +8,7 @@ from app.constants import CASHFLOW_TYPES
 from django.views.decorators.http import require_POST
 from django.http import JsonResponse
 from django.utils import timezone
-from django.db.models import Sum
+from django.db.models import Q, Sum
 
 # BankAccount Views
 
@@ -103,34 +103,46 @@ def delete_banktransaction_view(request, pk):
 # Cashflow Views
 
 def cashflow_list_view(request):
+    """Money actually received / paid (see app/services/cash_flows.py)."""
+    from app.models.finance import PaymentMethod
+    from app.models.products import StoreLocation
+
     store = request.GET.get('store')
     start_date = request.GET.get('start_date')
     end_date = request.GET.get('end_date')
     transaction_type = request.GET.get('transaction_type')
+    method = request.GET.get('payment_method')
 
     cashflows = get_cashflows(
         store=store or None,
         start_date=start_date or None,
         end_date=end_date or None,
         transaction_type=transaction_type or None
-    )
+    ).select_related('store', 'payment_method')
+    if method:
+        cashflows = cashflows.filter(payment_method_id=method)
 
-    total_cashflow = None
-    if cashflows.exists():
-        total_cashflow = get_cashflow_total(
-            store=store or None,
-            start_date=start_date or None,
-            end_date=end_date or None,
-            transaction_type=transaction_type or None
-        )
+    totals = cashflows.aggregate(money_in=Sum('amount', filter=Q(amount__gt=0)),
+                                 money_out=Sum('amount', filter=Q(amount__lt=0)))
+    money_in = totals['money_in'] or 0
+    money_out = -(totals['money_out'] or 0)
+    by_method = (cashflows.values('payment_method__name').annotate(net=Sum('amount'))
+                 .order_by('payment_method__name'))
     context = {
         'cashflows': cashflows,
         'cashflow_types': CASHFLOW_TYPES,
+        'stores': StoreLocation.objects.order_by('name'),
+        'payment_methods': PaymentMethod.objects.order_by('name'),
         'selected_store': store,
         'selected_start_date': start_date,
         'selected_end_date': end_date,
         'selected_transaction_type': transaction_type,
-        'total_cashflow': total_cashflow,
+        'selected_payment_method': method,
+        'money_in': money_in,
+        'money_out': money_out,
+        'net': money_in - money_out,
+        'by_method': by_method,
+        'unassigned_count': cashflows.filter(store__isnull=True).count(),
     }
     return render(request, 'finance/cashflows.html', context)
 
@@ -162,6 +174,9 @@ def _summary_json(summary, figures):
         'customer_payments': as_int(figures.customer_payments),
         'refunds': as_int(figures.refunds),
         'expenses': as_int(figures.expenses),
+        'purchases': as_int(figures.purchases),
+        'from_bank': as_int(figures.from_bank),
+        'to_bank': as_int(figures.to_bank),
         'expected': as_int(figures.expected),
         'counted': as_int(summary.closing_balance) if summary.cash_counted else None,
         'difference': as_int(summary.closing_balance - summary.calculated_balance) if summary.cash_counted else None,
