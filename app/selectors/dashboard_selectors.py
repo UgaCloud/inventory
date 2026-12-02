@@ -2,7 +2,7 @@
 import calendar
 from datetime import date, timedelta
 
-from django.db.models import Min, Sum
+from django.db.models import Count, Min, Sum
 from django.db.models.functions import ExtractMonth, ExtractYear
 from django.utils import timezone
 
@@ -286,4 +286,79 @@ def get_stores_dashboard_figures(user, today=None):
             TransferRequest.objects.filter(requested_by=user).prefetch_related('items').order_by('-request_date')[:5]
         ),
         'critical_alerts': alerts,
+    }
+
+
+# Periods offered by the Today / Weekly / Monthly dropdowns on the admin cards
+DASHBOARD_PERIODS = (('today', 'Today', 1), ('weekly', 'Weekly', 7), ('monthly', 'Monthly', 30))
+
+
+def _period_start(today, days):
+    return today - timedelta(days=days - 1)
+
+
+def get_admin_dashboard_cards(today=None, limit=5):
+    """
+    Data for the admin dashboard's Top Selling, Top Categories and Recent Sales
+    cards, one list per dropdown period, plus per-day sale counts for the
+    Orders Calendar. Cancelled sales and cancelled lines are left out.
+    """
+    from app.models.products import ProductUnitPrice
+    from app.models.transactions import SalesItem
+
+    today = today or timezone.localdate()
+    items = SalesItem.objects.filter(order__is_cancelled=False, is_cancelled=False)
+    sales = Sales.objects.filter(is_cancelled=False)
+
+    top_selling, top_categories, recent_sales = {}, {}, {}
+    for key, _label, days in DASHBOARD_PERIODS:
+        period_items = items.filter(order__sale_date__range=(_period_start(today, days), today))
+        top_selling[key] = list(
+            period_items.values('product_id', 'product__name', 'product__sku', 'product__category__name')
+            .annotate(total_sold=Sum('base_quantity'))
+            .order_by('-total_sold', 'product__name')[:limit]
+        )
+        top_categories[key] = [
+            {'name': row['product__category__name'] or 'Uncategorised', 'total_sales': row['total']}
+            for row in period_items.values('product__category__name')
+            .annotate(total=Sum('base_quantity')).order_by('-total')[:3]
+        ]
+        recent_sales[key] = list(
+            sales.filter(sale_date__range=(_period_start(today, days), today))
+            .select_related('customer').order_by('-sale_date', '-id')[:limit]
+        )
+
+    # Base unit name per product, for "Sold 12 Litre"
+    product_ids = {row['product_id'] for rows in top_selling.values() for row in rows}
+    base_units = dict(
+        ProductUnitPrice.objects.filter(product_id__in=product_ids, conversion_factor=1)
+        .values_list('product_id', 'unit__name')
+    )
+    for rows in top_selling.values():
+        for row in rows:
+            row['base_unit'] = base_units.get(row['product_id'], '')
+
+    # Orders Calendar: counts for every day with sales over the last ~13 months
+    calendar_counts = {
+        row['sale_date'].isoformat(): row['count']
+        for row in sales.filter(sale_date__gte=_shift_month(today, -13))
+        .values('sale_date').annotate(count=Count('id'))
+    }
+
+    periods = [
+        {
+            'key': key, 'label': label,
+            'top_selling': top_selling[key],
+            'top_categories': top_categories[key],
+            'recent_sales': recent_sales[key],
+        }
+        for key, label, _days in DASHBOARD_PERIODS
+    ]
+    return {
+        'admin_card_periods': periods,
+        'top_categories_by_period_json': {
+            key: {'labels': [c['name'] for c in rows], 'data': [float(c['total_sales'] or 0) for c in rows]}
+            for key, rows in top_categories.items()
+        },
+        'calendar_counts': calendar_counts,
     }

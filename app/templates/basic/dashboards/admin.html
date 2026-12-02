@@ -2,6 +2,8 @@
 
 <!-- Load JSON data for charts using json_script (these won't interfere with your existing JS) -->
 {{ order_stats_json|json_script:"order-stats-data" }}
+{{ top_categories_by_period_json|json_script:"top-categories-by-period" }}
+{{ calendar_counts|json_script:"calendar-counts" }}
 {{ sales_chart_data|json_script:"sales-chart-data" }}
 {{ revenue_chart_data|json_script:"revenue-chart-data" }}
 {{ top_categories_chart_json|json_script:"top-categories-chart-data" }}
@@ -402,7 +404,7 @@
 <div class="row">
   <!-- Top Selling Products -->
   <div class="col-xxl-4 col-md-6 d-flex">
-    <div class="card flex-fill">
+    <div class="card flex-fill" data-period-card>
       <div
         class="card-header d-flex justify-content-between align-items-center flex-wrap gap-3"
       >
@@ -412,46 +414,30 @@
           ></span>
           <h5 class="card-title mb-0">Top Selling Products</h5>
         </div>
-        <div class="dropdown">
-          <a
-            href="javascript:void(0);"
-            class="dropdown-toggle btn btn-sm btn-white"
-            data-bs-toggle="dropdown"
-            aria-expanded="false"
-          >
-            <i class="ti ti-calendar me-1"></i>Today
-          </a>
-          <ul class="dropdown-menu p-3">
-            <li>
-              <a href="javascript:void(0);" class="dropdown-item">Today</a>
-            </li>
-            <li>
-              <a href="javascript:void(0);" class="dropdown-item">Weekly</a>
-            </li>
-            <li>
-              <a href="javascript:void(0);" class="dropdown-item">Monthly</a>
-            </li>
-          </ul>
-        </div>
+        {% include "basic/dashboards/partials/period_dropdown.html" with selected="monthly" %}
       </div>
       <div class="card-body">
-        {% for product in top_selling_products %}
-        <div class="d-flex align-items-center justify-content-between mb-4">
-          <div class="d-flex align-items-center">
-            <a href="javascript:void(0);" class="avatar avatar-lg">
-              <img src="#" alt="img" />
-            </a>
-            <div class="ms-2">
-              <h6 class="fw-bold mb-1">
-                <a href="javascript:void(0);">{{product.product__name}}</a>
-              </h6>
-              <p class="fs-13">ID : #{{product.product__id}}</p>
+        {% for period in admin_card_periods %}
+        <div data-period-pane="{{ period.key }}" {% if period.key != "monthly" %}hidden{% endif %}>
+          {% for product in period.top_selling %}
+          <div class="d-flex align-items-center justify-content-between mb-4">
+            <div class="d-flex align-items-center">
+              <span class="avatar avatar-lg bg-soft-pink text-pink rounded fs-20">
+                <i class="ti ti-package"></i>
+              </span>
+              <div class="ms-2">
+                <h6 class="fw-bold mb-1">{{ product.product__name }}</h6>
+                <p class="fs-13 mb-0">SKU: {{ product.product__sku|default:"—" }}{% if product.product__category__name %} · {{ product.product__category__name }}{% endif %}</p>
+              </div>
+            </div>
+            <div class="text-end">
+              <p class="fs-13 mb-1">Sold</p>
+              <h6 class="text-primary fw-medium">{{ product.total_sold|floatformat:"-2"|intcomma }} {{ product.base_unit }}</h6>
             </div>
           </div>
-          <div class="text-end">
-            <p class="fs-13 mb-1">Sold</p>
-            <h6 class="text-primary fw-medium">{{product.total_sold}}</h6>
-          </div>
+          {% empty %}
+          <p class="text-muted text-center mb-0">No sales in this period.</p>
+          {% endfor %}
         </div>
         {% endfor %}
       </div>
@@ -471,31 +457,31 @@
           ></span>
           <h5 class="card-title mb-0">Low Stock Products</h5>
         </div>
-        <a href="#" class="fs-13 fw-medium text-decoration-underline"
-          >View All</a
+        <a href="{% url 'all_stores_inventory' %}" class="fs-13 fw-medium text-decoration-underline"
+          >View All ({{ low_stock_count }})</a
         >
       </div>
       <div class="card-body">
-        {% for product in low_stock_products|slice:":5" %}
+        {% for item in low_stock_products|slice:":5" %}
         <div class="d-flex align-items-center justify-content-between mb-4">
           <div class="d-flex align-items-center">
-            <a href="javascript:void(0);" class="avatar avatar-lg">
-              <img src="#" alt="img" />
-            </a>
+            <span class="avatar avatar-lg bg-soft-danger text-danger rounded fs-20">
+              <i class="ti ti-package"></i>
+            </span>
             <div class="ms-2">
-              <h6 class="fw-bold mb-1">
-                <a href="javascript:void(0);">{{product.product.name}}</a>
-              </h6>
-              <p class="fs-13">ID : #{{product.product.sku}}</p>
-              <p class="fs-13 text-muted">{{product.store.name}}</p>
+              <h6 class="fw-bold mb-1">{{ item.product.name }}</h6>
+              <p class="fs-13 mb-0">SKU: {{ item.product.sku|default:"—" }}</p>
+              <p class="fs-13 text-muted mb-0">{{ item.store.name }}</p>
             </div>
           </div>
           <div class="text-end">
-            <p class="fs-13 mb-1">Instock</p>
-            <h6 class="text-orange fw-medium">{{product.quantity_in_stock}}</h6>
-            <p class="fs-12 text-muted">Reorder: {{product.reorder_level}}</p>
+            <p class="fs-13 mb-1">In stock</p>
+            <h6 class="text-orange fw-medium">{{ item.quantity_in_stock|intcomma }}</h6>
+            <p class="fs-12 text-muted mb-0">Reorder: {{ item.reorder_level|intcomma }}</p>
           </div>
         </div>
+        {% empty %}
+        <p class="text-muted text-center mb-0">No products below their reorder level.</p>
         {% endfor %}
       </div>
     </div>
@@ -504,7 +490,7 @@
 
   <!-- Recent Sales -->
   <div class="col-xxl-4 col-md-12 d-flex">
-    <div class="card flex-fill">
+    <div class="card flex-fill" data-period-card>
       <div
         class="card-header d-flex justify-content-between align-items-center flex-wrap gap-3"
       >
@@ -514,30 +500,29 @@
           ></span>
           <h5 class="card-title mb-0">Recent Sales</h5>
         </div>
-        <div class="dropdown">
-          <a
-            href="javascript:void(0);"
-            class="dropdown-toggle btn btn-sm btn-white"
-            data-bs-toggle="dropdown"
-            aria-expanded="false"
-          >
-            <i class="ti ti-calendar me-1"></i>Weekly
-          </a>
-          <ul class="dropdown-menu p-3">
-            <li>
-              <a href="javascript:void(0);" class="dropdown-item">Today</a>
-            </li>
-            <li>
-              <a href="javascript:void(0);" class="dropdown-item">Weekly</a>
-            </li>
-            <li>
-              <a href="javascript:void(0);" class="dropdown-item">Monthly</a>
-            </li>
-          </ul>
-        </div>
+        {% include "basic/dashboards/partials/period_dropdown.html" with selected="weekly" %}
       </div>
       <div class="card-body">
-        <div id="recent-sales-list"></div>
+        {% for period in admin_card_periods %}
+        <div data-period-pane="{{ period.key }}" {% if period.key != "weekly" %}hidden{% endif %}>
+          {% for sale in period.recent_sales %}
+          <div class="d-flex align-items-center justify-content-between mb-4">
+            <div>
+              <h6 class="fw-bold mb-1">
+                <a href="{% url 'sales_detail' sale.pk %}">{{ sale.receipt_no|default:sale.pk }}</a>
+              </h6>
+              <p class="fs-13 mb-0">{{ sale.customer.name|default:"Walk-in" }} · {{ sale.sale_date|date:"d M Y" }}</p>
+            </div>
+            <div class="text-end">
+              <p class="fs-13 mb-1">UGX {{ sale.total_amount|floatformat:0|intcomma }}</p>
+              <span class="badge {% if sale.status == 'FULFILLED' %}bg-success{% elif sale.status == 'PARTIALLY_PAID' %}bg-warning{% else %}bg-danger{% endif %}">{{ sale.get_status_display }}</span>
+            </div>
+          </div>
+          {% empty %}
+          <p class="text-muted text-center mb-0">No sales in this period.</p>
+          {% endfor %}
+        </div>
+        {% endfor %}
       </div>
     </div>
   </div>
@@ -976,7 +961,7 @@
 
   <!-- Top Categories -->
   <div class="col-xxl-4 col-md-6 d-flex">
-    <div class="card flex-fill">
+    <div class="card flex-fill" data-period-card data-period-chart="top-category">
       <div
         class="card-header d-flex justify-content-between align-items-center flex-wrap gap-3"
       >
@@ -986,27 +971,7 @@
           ></span>
           <h5 class="card-title mb-0">Top Categories</h5>
         </div>
-        <div class="dropdown">
-          <a
-            href="javascript:void(0);"
-            class="dropdown-toggle btn btn-sm btn-white"
-            data-bs-toggle="dropdown"
-            aria-expanded="false"
-          >
-            <i class="ti ti-calendar me-1"></i>Weekly
-          </a>
-          <ul class="dropdown-menu p-3">
-            <li>
-              <a href="javascript:void(0);" class="dropdown-item">Today</a>
-            </li>
-            <li>
-              <a href="javascript:void(0);" class="dropdown-item">Weekly</a>
-            </li>
-            <li>
-              <a href="javascript:void(0);" class="dropdown-item">Monthly</a>
-            </li>
-          </ul>
-        </div>
+        {% include "basic/dashboards/partials/period_dropdown.html" with selected="monthly" %}
       </div>
       <div class="card-body">
         <div
@@ -1016,15 +981,19 @@
             <canvas id="top-category" height="230" width="200"></canvas>
           </div>
           <div>
-            {% for category in top_categories %}
-            <div class="category-item">
-              <p class="fs-13 mb-1">{{ category.name }}</p>
-              <h2 class="d-flex align-items-center">
-                {{ category.total_sales|default:0 }}<span class="fs-13 fw-normal text-default ms-1">Sales</span>
-              </h2>
+            {% for period in admin_card_periods %}
+            <div data-period-pane="{{ period.key }}" {% if period.key != "monthly" %}hidden{% endif %}>
+              {% for category in period.top_categories %}
+              <div class="category-item">
+                <p class="fs-13 mb-1">{{ category.name }}</p>
+                <h2 class="d-flex align-items-center">
+                  {{ category.total_sales|default:0|floatformat:"-2"|intcomma }}<span class="fs-13 fw-normal text-default ms-1">units sold</span>
+                </h2>
+              </div>
+              {% empty %}
+              <div class="text-center text-muted">No sales in this period.</div>
+              {% endfor %}
             </div>
-            {% empty %}
-            <div class="text-center text-muted">No top categories found.</div>
             {% endfor %}
           </div>
         </div>
@@ -1261,26 +1230,21 @@
         });
     });
 
-    // Initialize category chart with Django data
+    // Top Categories pie: one data set per Today / Weekly / Monthly period
+    var categoryData = JSON.parse(document.getElementById('top-categories-by-period').textContent);
     var ctx = document.getElementById('top-category');
     if (ctx && window.Chart) {
-      var labels = [
-        {% for category in top_categories %}'{{ category.name|escapejs }}'{% if not forloop.last %}, {% endif %}{% endfor %}
-      ];
-      var data = [
-        {% for category in top_categories %}{{ category.total_sales|default:0 }}{% if not forloop.last %}, {% endif %}{% endfor %}
-      ];
       var backgroundColors = [
         '#4dc9f6', '#f67019', '#f53794', '#537bc4', '#acc236', '#166a8f', '#00a950', '#58595b', '#8549ba'
       ];
-      
-      new Chart(ctx, {
+      var initial = categoryData.monthly || { labels: [], data: [] };
+      window.topCategoryChart = new Chart(ctx, {
         type: 'pie',
         data: {
-          labels: labels,
+          labels: initial.labels,
           datasets: [{
-            data: data,
-            backgroundColor: backgroundColors.slice(0, labels.length),
+            data: initial.data,
+            backgroundColor: backgroundColors.slice(0, initial.labels.length),
           }]
         },
         options: {
@@ -1291,20 +1255,40 @@
           }
         }
       });
+      window.topCategoryChart.$periodData = categoryData;
+      window.topCategoryChart.$colors = backgroundColors;
     }
 
-    // Calendar functionality using Django's order_stats data
-    const orderStats = [
-      {% for stat in order_stats %}
-      { date: '{{ stat.date }}', count: {{ stat.count }} },
-      {% endfor %}
-    ];
-    
-    const orderStatsMap = new Map();
-    orderStats.forEach(stat => {
-      orderStatsMap.set(stat.date, stat.count);
+    // Today / Weekly / Monthly dropdowns: show the chosen period's pane
+    document.querySelectorAll('[data-period-card]').forEach(function (card) {
+      card.querySelectorAll('[data-period]').forEach(function (link) {
+        link.addEventListener('click', function () {
+          var key = link.dataset.period;
+          card.querySelectorAll('[data-period-pane]').forEach(function (pane) {
+            pane.hidden = pane.dataset.periodPane !== key;
+          });
+          card.querySelector('[data-period-label]').textContent = link.textContent.trim();
+          var chart = card.dataset.periodChart === 'top-category' ? window.topCategoryChart : null;
+          if (chart) {
+            var d = chart.$periodData[key] || { labels: [], data: [] };
+            chart.data.labels = d.labels;
+            chart.data.datasets[0].data = d.data;
+            chart.data.datasets[0].backgroundColor = chart.$colors.slice(0, d.labels.length);
+            chart.update();
+          }
+        });
+      });
     });
-    
+
+    // Orders Calendar: sale counts per day (last ~13 months, all users)
+    const calendarCounts = JSON.parse(document.getElementById('calendar-counts').textContent);
+    const orderStatsMap = new Map(Object.entries(calendarCounts));
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.textContent = text == null ? '' : String(text);
+      return div.innerHTML;
+    }
+
     let currentDate = new Date();
     let currentMonth = currentDate.getMonth();
     let currentYear = currentDate.getFullYear();
@@ -1393,8 +1377,8 @@
                       listContainer.innerHTML = data.orders.map(order => `
                         <div class="d-flex justify-content-between align-items-center mb-2 p-2 border rounded">
                           <div>
-                            <span class="fw-medium">#${order.id}</span>
-                            <span class="text-muted ms-2">${order.customer}</span>
+                            <span class="fw-medium">${escapeHtml(order.receipt_no || ('#' + order.id))}</span>
+                            <span class="text-muted ms-2">${escapeHtml(order.customer)}</span>
                           </div>
                           <div>
                             <span class="badge bg-${order.status_color || 'secondary'}">${order.status || 'Completed'}</span>

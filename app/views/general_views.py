@@ -235,6 +235,10 @@ def index_view(request):
         dashboard_templates = filtered_templates
         dashboard_info = filtered_info
 
+    if any("dashboards/admin.html" in (t or "") for t in dashboard_templates):
+        from app.selectors.dashboard_selectors import get_admin_dashboard_cards
+        context.update(get_admin_dashboard_cards())
+
     context.update({
         "dashboard_templates": dashboard_templates,
         "dashboard_info": dashboard_info,
@@ -248,19 +252,29 @@ def index_view(request):
 
 @login_required
 def orders_by_date(request):
-    date_str = request.GET.get('date')
-    if date_str:
-        date = datetime.strptime(date_str, '%Y-%m-%d').date()
-        orders = get_all_sales(request.user).filter(sale_date=date)[:10]
-        orders_data = [{
-            'id': order.id,
-            'customer': str(order.customer),
-            'total': float(order.total_amount),
-            'status': order.status,
-            'status_color': 'success' if order.is_fully_paid else 'warning' if order.is_partially_paid else 'danger'
-        } for order in orders]
-        return JsonResponse({'orders': orders_data})
-    return JsonResponse({'orders': []})
+    """Sales on one day, for the admin dashboard's Orders Calendar."""
+    from app.models.transactions import Sales
+    try:
+        day = datetime.strptime(request.GET.get('date', ''), '%Y-%m-%d').date()
+    except ValueError:
+        return JsonResponse({'orders': []})
+    sales = (
+        Sales.objects.filter(sale_date=day, is_cancelled=False)
+        .select_related('customer').order_by('-id')
+    )
+    if not request.user.is_superuser:  # the admin dashboard is superuser-only
+        sales = sales.filter(recorded_by=request.user)
+    sales = sales[:10]
+    status_colors = {'FULFILLED': 'success', 'PARTIALLY_PAID': 'warning', 'PENDING': 'danger'}
+    orders_data = [{
+        'id': sale.id,
+        'receipt_no': sale.receipt_no,
+        'customer': str(sale.customer) if sale.customer else 'Walk-in',
+        'total': float(sale.total_amount or 0),
+        'status': sale.get_status_display(),
+        'status_color': status_colors.get(sale.status, 'secondary'),
+    } for sale in sales]
+    return JsonResponse({'orders': orders_data})
 
 
 def login_view(request):
