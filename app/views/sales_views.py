@@ -62,6 +62,12 @@ def sales_list_view(request):
 
 
 
+def sale_products():
+    """Active products for the Record Sale dropdown, with what they fit (product.fits)."""
+    from app.services.compatibility import prefetch
+    return Product.objects.filter(is_active=True).prefetch_related(prefetch()).order_by('name')
+
+
 @login_required
 def record_sales_view(request):
     if request.method == 'POST':
@@ -88,7 +94,7 @@ def record_sales_view(request):
                 return render(request, 'sales/record_sales.html', {
                     'form': form,
                     'formset': formset,
-                    'products': Product.objects.filter(is_active=True).order_by('name'),
+                    'products': sale_products(),
                     'units': UnitOfMeasure.objects.all().order_by('name'),
                 })
 
@@ -137,7 +143,7 @@ def record_sales_view(request):
                 return render(request, 'sales/record_sales.html', {
                     'form': form,
                     'formset': formset,
-                    'products': Product.objects.filter(is_active=True).order_by('name'),
+                    'products': sale_products(),
                     'units': UnitOfMeasure.objects.all().order_by('name'),
                 })
 
@@ -168,7 +174,7 @@ def record_sales_view(request):
     return render(request, 'sales/record_sales.html', {
         'form': form,
         'formset': formset,
-        'products': Product.objects.filter(is_active=True).order_by('name'),
+        'products': sale_products(),
         'units': UnitOfMeasure.objects.all().order_by('name'),
     })
 
@@ -295,7 +301,7 @@ def sales_update_view(request, pk):
 
             if has_stock_errors:
                 # Re-render form with stock errors
-                products = Product.objects.filter(is_active=True).order_by('name')
+                products = sale_products()
                 units = UnitOfMeasure.objects.all().order_by('name')
                 context = {
                     'form': form,
@@ -349,7 +355,7 @@ def sales_update_view(request, pk):
                     'form': form,
                     'formset': formset,
                     'sale': sale,
-                    'products': Product.objects.filter(is_active=True).order_by('name'),
+                    'products': sale_products(),
                     'units': UnitOfMeasure.objects.all().order_by('name'),
                 })
             
@@ -373,7 +379,7 @@ def sales_update_view(request, pk):
         formset = SalesItemFormSet(instance=sale, queryset=get_sales_items_for_sale(sale))
     
     # Get products and units for the template
-    products = Product.objects.filter(is_active=True).order_by('name')
+    products = sale_products()
     units = UnitOfMeasure.objects.all().order_by('name')
     
     context = {

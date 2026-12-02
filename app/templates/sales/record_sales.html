@@ -100,7 +100,7 @@
                                         <select name="items-{{ forloop.counter0 }}-product" class="form-control select2 product-select" id="id_items-{{ forloop.counter0 }}-product" style="width: 100%;">
                                             <option value="">Select Product</option>
                                             {% for product in products %}
-                                            <option value="{{ product.id }}" {% if form.product.value|stringformat:"s" == product.id|stringformat:"s" %}selected{% endif %}>
+                                            <option value="{{ product.id }}" data-fits="{% for v in product.fits %}{{ v.name }}{% if not forloop.last %}, {% endif %}{% endfor %}" {% if form.product.value|stringformat:"s" == product.id|stringformat:"s" %}selected{% endif %}>
                                                 {{ product.name }} ({{ product.sku }})
                                             </option>
                                             {% endfor %}
@@ -476,6 +476,31 @@
     </style>
 
     <script>
+        // Product dropdown: search the name / SKU and what the product fits
+        // (Inventory > Compatibility), e.g. typing "Boxer" finds Boxer parts
+        const productSearchOptions = {
+            matcher: function (params, data) {
+                const term = (params.term || '').trim().toLowerCase();
+                if (!term) return data;
+                const fits = data.element ? (data.element.getAttribute('data-fits') || '') : '';
+                const haystack = (data.text + ' ' + fits).toLowerCase();
+                return term.split(/\s+/).every(word => haystack.includes(word)) ? data : null;
+            },
+            templateResult: function (data) {
+                const fits = data.element ? data.element.getAttribute('data-fits') : '';
+                if (!fits) return data.text;
+                const wrap = document.createElement('div');
+                const name = document.createElement('div');
+                name.textContent = data.text;
+                const sub = document.createElement('div');
+                sub.className = 'fs-12 text-muted';
+                sub.textContent = 'Fits: ' + fits;
+                wrap.appendChild(name);
+                wrap.appendChild(sub);
+                return $(wrap);
+            }
+        };
+
         // CSRF token helper
         function getCookie(name) {
             let cookieValue = null;
@@ -1122,7 +1147,7 @@
                     <select name="items-${index}-product" class="form-control select2 product-select" id="id_items-${index}-product" style="width: 100%;">
                         <option value="">Select Product</option>
                         {% for product in products %}
-                        <option value="{{ product.id }}">{{ product.name }} ({{ product.sku }})</option>
+                        <option value="{{ product.id }}" data-fits="{% for v in product.fits %}{{ v.name|escapejs }}{% if not forloop.last %}, {% endif %}{% endfor %}">{{ product.name|escapejs }} ({{ product.sku }})</option>
                         {% endfor %}
                     </select>
                     <input type="hidden" name="items-${index}-id" id="id_items-${index}-id">
@@ -1326,10 +1351,10 @@
                     if (lastRow && window.jQuery && jQuery().select2) {
                         const selects = lastRow.querySelectorAll('.select2');
                         selects.forEach(select => {
-                            $(select).select2({ 
+                            $(select).select2(Object.assign({ 
                                 width: '100%',
                                 placeholder: select.classList.contains('product-select') ? 'Select product' : 'Select unit'
-                            });
+                            }, select.classList.contains('product-select') ? productSearchOptions : {}));
                         });
                     }
                     
@@ -1343,14 +1368,15 @@
                 });
             }
             
+            // (productSearchOptions is defined at the top of this script)
             // Initialize select2 for existing selects
             if (window.jQuery && jQuery().select2) {
-                $('.select2').select2({ 
+                $('.select2').not('.product-select').select2({ 
                     width: '100%',
-                    placeholder: function() {
-                        return $(this).hasClass('product-select') ? 'Select product' : 'Select unit';
-                    }
+                    placeholder: 'Select unit'
                 });
+                $('.product-select').select2(Object.assign({ width: '100%', placeholder: 'Select product' },
+                                                           productSearchOptions));
             }
             
             // Initialize payment field listeners

@@ -15,13 +15,13 @@ form (ProductUnitPrice.clean) and nothing is saved unless all rows are
 valid. Setting a unit's conversion factor also updates its other price
 level, since both levels of a unit share one factor.
 """
-import csv
-import io
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+
+from app.services.csv_import import read_rows
 
 COLUMNS = {
     'product': ['product_sku', 'sku', 'product', 'product_name'],
@@ -44,19 +44,6 @@ class ImportResult:
         return not self.errors
 
 
-def _key(header):
-    return (header or '').strip().lower().replace(' ', '_').replace('-', '_')
-
-
-def _decode(data):
-    if isinstance(data, str):
-        return data.lstrip('﻿')
-    try:
-        return data.decode('utf-8-sig')
-    except UnicodeDecodeError:
-        return data.decode('latin-1')
-
-
 def _whole_number(raw, label):
     try:
         value = Decimal(raw.replace(',', ''))
@@ -71,25 +58,20 @@ def import_unit_prices(data, default_product=None):
     from app.models.products import Product, ProductUnitPrice, UnitOfMeasure
 
     result = ImportResult()
-    reader = csv.DictReader(io.StringIO(_decode(data)))
-    headers = {_key(h): h for h in (reader.fieldnames or [])}
-    columns = {name: next((headers[a] for a in aliases if a in headers), None) for name, aliases in COLUMNS.items()}
-    missing = [n for n in ('unit', 'price') if not columns[n]]
-    if not columns['product'] and default_product is None:
+    rows, found = read_rows(data, COLUMNS)
+    missing = [n for n in ('unit', 'price') if not found[n]]
+    if not found['product'] and default_product is None:
         missing.insert(0, 'product_sku')
     if missing:
         result.errors.append((1, f'Missing column(s): {", ".join(missing)}. Download the template for the expected columns.'))
         return result
 
     def value(row, name):
-        col = columns[name]
-        return (row.get(col) or '').strip() if col else ''
+        return row[name]
 
     seen = {}
     with transaction.atomic():
-        for line, row in enumerate(reader, start=2):
-            if not any((v or '').strip() for v in row.values() if isinstance(v, str)):
-                continue  # blank line
+        for line, row in rows:
             try:
                 key = value(row, 'product')
                 if key:

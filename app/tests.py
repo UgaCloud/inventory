@@ -2019,3 +2019,86 @@ class UnitPriceImportTests(TestCase):
         r = self.run_import('sku,unit\nSUG-1,Piece\n')
         self.assertEqual(r.errors[0][0], 1)
         self.assertIn('price', r.errors[0][1])
+
+
+class CompatibilityTests(TestCase):
+    """What products fit: types / values, product form, upload, search."""
+
+    def setUp(self):
+        from app.models.products import CompatibilityType, CompatibilityValue
+        self.user = User.objects.create_superuser('cm', 'cm@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.vehicle = CompatibilityType.objects.create(name='Vehicle')
+        self.boxer = CompatibilityValue.objects.create(type=self.vehicle, name='Bajaj Boxer')
+        self.star = CompatibilityValue.objects.create(type=self.vehicle, name='TVS Star')
+        self.shoe = Product.objects.create(name='Brake Shoe', sku='BS-1')
+        self.shoe.compatible_with.add(self.boxer)
+        self.oil = Product.objects.create(name='Engine Oil', sku='OIL-1')
+
+    def test_form_hidden_until_set_up_and_saving_without_it_keeps_values(self):
+        from app.forms.product_forms import ProductForm
+        from app.models.products import CompatibilityType
+        self.assertIn('compatible_with', ProductForm().fields)
+        CompatibilityType.objects.all().delete()          # no types: field gone
+        form = ProductForm({'name': 'Plain', 'is_active': True})
+        self.assertNotIn('compatible_with', form.fields)
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_edit_product_sets_what_it_fits(self):
+        r = self.client.post(reverse('edit_product_page', args=[self.oil.pk]),
+                             {'name': 'Engine Oil', 'sku': 'OIL-1', 'is_active': 'on',
+                              'compatible_with': [self.boxer.pk, self.star.pk]})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(set(self.oil.compatible_with.all()), {self.boxer, self.star})
+
+    def test_products_page_lists_fits_and_searches_them(self):
+        import json
+        r = self.client.get(reverse('products_page'))
+        rows = {p['sku']: p for p in json.loads(r.context['products_json'])}
+        self.assertEqual((rows['BS-1']['fits'], rows['BS-1']['fits_text']), ([self.boxer.pk], 'Bajaj Boxer'))
+        r = self.client.get(reverse('products_page'), {'search': 'boxer'})
+        self.assertEqual([p['sku'] for p in json.loads(r.context['products_json'])], ['BS-1'])
+
+    def test_record_sale_options_carry_fits(self):
+        r = self.client.get(reverse('record_sale'))
+        self.assertContains(r, 'data-fits="Bajaj Boxer"')
+
+    def test_product_upload_creates_updates_and_adds_fits(self):
+        from app.services.product_import import import_products
+        csv_text = ('﻿Name,SKU,Category,Is Active,Compatible With\n'
+                    'Chain Kit,,,yes,Vehicle: Bajaj Boxer; Vehicle: Honda CG125\n'
+                    ',BS-1,,,Vehicle: tvs star\n'
+                    'PVC Elbow,,,,Pipe size: 1/2 inch\n')
+        result = import_products(csv_text.encode('utf-8'))
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual((result.created, result.updated), (2, 1))
+        self.assertEqual(result.new_values, ['Vehicle: Honda CG125', 'Pipe size: 1/2 inch'])
+        self.assertEqual(set(self.shoe.compatible_with.values_list('name', flat=True)), {'Bajaj Boxer', 'TVS Star'})
+        kit = Product.objects.get(name='Chain Kit')
+        self.assertTrue(kit.sku)                      # generated
+
+    def test_product_upload_is_all_or_nothing(self):
+        from app.services.product_import import import_products
+        r = import_products(b'name,category,is_active\nNew One,,\nBad,No Such Category,\nWorse,,maybe\n')
+        self.assertEqual([line for line, _ in r.errors], [3, 4])
+        self.assertFalse(Product.objects.filter(name='New One').exists())
+
+    def test_compatibility_page_add_values_rename_delete(self):
+        from app.models.products import CompatibilityValue
+        self.assertEqual(self.client.get(reverse('compatibility_list')).status_code, 200)
+        self.client.post(reverse('compatibility_values_add', args=[self.vehicle.pk]),
+                         {'names': 'Honda CG125\n\nbajaj boxer\nTVS Apache'})
+        names = set(self.vehicle.values.values_list('name', flat=True))
+        self.assertEqual(names, {'Bajaj Boxer', 'TVS Star', 'Honda CG125', 'TVS Apache'})
+        self.client.post(reverse('compatibility_value_edit', args=[self.star.pk]), {'name': 'bajaj boxer'})
+        self.star.refresh_from_db()
+        self.assertEqual(self.star.name, 'TVS Star')    # duplicate refused
+        self.client.post(reverse('compatibility_value_delete', args=[self.boxer.pk]))
+        self.assertFalse(self.shoe.compatible_with.exists())
+        self.client.post(reverse('compatibility_type_delete', args=[self.vehicle.pk]))
+        self.assertFalse(CompatibilityValue.objects.exists())
+
+    def test_details_page_shows_fits(self):
+        r = self.client.get(reverse('product_details_page', args=[self.shoe.pk]))
+        self.assertEqual(r.context['fits_groups'][0][0], 'Vehicle')
+        self.assertContains(r, 'Bajaj Boxer')

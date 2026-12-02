@@ -27,6 +27,21 @@
                                 {% else %}<span class="badge bg-secondary">Inactive</span>{% endif %}
                             </td>
                         </tr>
+                        {% if compatibility_enabled %}
+                        <tr>
+                            <th>Fits</th>
+                            <td>
+                                {% for type_name, values in fits_groups %}
+                                <div class="mb-1"><span class="text-muted fs-12">{{ type_name }}:</span>
+                                    {% for v in values %}<span class="badge bg-light text-dark border me-1">{{ v.name }}</span>{% endfor %}
+                                </div>
+                                {% empty %}
+                                <span class="text-muted">Not set</span>
+                                <span class="text-muted fs-12">(Edit the product to add what it fits)</span>
+                                {% endfor %}
+                            </td>
+                        </tr>
+                        {% endif %}
                         <tr><th>Added</th><td>{{ product.created_at|date:"d M Y" }}</td></tr>
                         <tr><th>Description</th><td class="text-wrap">{{ product.description|default:"—"|linebreaksbr }}</td></tr>
                     </tbody>

@@ -19,6 +19,7 @@ from django.utils.dateparse import parse_date
 import csv
 from django.utils import timezone
 from app.models.products import Inventory
+from app.services import compatibility
 from app.models.transactions import StockTransferItem
 from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
 from django.views.decorators.csrf import csrf_exempt
@@ -46,7 +47,8 @@ def products_page_context(request, form):
                 .annotate(stock_physical=Coalesce(Subquery(physical, output_field=IntegerField()), 0),
                           stock_committed=Coalesce(Subquery(committed, output_field=IntegerField()), 0))
                 .prefetch_related(Prefetch('unit_prices', to_attr='ordered_unit_prices',
-                                           queryset=ProductUnitPrice.objects.select_related('unit').order_by('id')))
+                                           queryset=ProductUnitPrice.objects.select_related('unit').order_by('id')),
+                                  compatibility.prefetch())
                 .order_by('id'))
 
     # Apply filters from query parameters
@@ -64,8 +66,9 @@ def products_page_context(request, form):
             Q(name__icontains=search_query) |
             Q(sku__icontains=search_query) |
             Q(brand__icontains=search_query) |
-            Q(description__icontains=search_query)
-        )
+            Q(description__icontains=search_query) |
+            Q(compatible_with__name__icontains=search_query)
+        ).distinct()
     if status_filter == 'active':
         products = products.filter(is_active=True)
     elif status_filter == 'inactive':
@@ -97,6 +100,8 @@ def products_page_context(request, form):
             'unit_count': 0,  # badge not shown (unchanged)
             'total_physical_stock': product.stock_physical,
             'total_committed_stock': product.stock_committed,
+            'fits': [v.pk for v in product.fits],
+            'fits_text': compatibility.fits_text(product),
         })
 
     return {
@@ -111,6 +116,8 @@ def products_page_context(request, form):
         'selected_brand': brand_filter,
         'search_query': search_query,
         'selected_status': status_filter,
+        'compatibility_groups': compatibility.grouped(
+            CompatibilityValue.objects.select_related('type').order_by('type__name', 'name')),
     }
 
 
@@ -373,6 +380,8 @@ def product_details_view(request, _product_id):
         })
 
     context = {
+        'fits_groups': compatibility.grouped(item.compatible_with.select_related('type').order_by('type__name', 'name')),
+        'compatibility_enabled': compatibility.enabled(),
         'product_form': product_form,
         'product_unit_price_form': product_unit_price_form,
         'inventory_form': inventory_form,
@@ -557,57 +566,39 @@ def download_category_template_view(request):
     return response
 
 @login_required
+@require_POST
 def bulk_add_products_view(request):
-    """
-    Allows bulk creation of products via CSV upload (columns: name, brand, description, barcode, category, is_active).
-    Category should match an existing category name.
-    SKU will be auto-generated if not provided, using the Product model's save() logic.
-    """
-    if request.method == 'POST' and request.FILES.get('csv_file'):
-        csv_file = request.FILES['csv_file']
-        decoded_file = csv_file.read().decode('utf-8').splitlines()
-        reader = csv.DictReader(decoded_file)
-        created, errors = 0, []
-        for row in reader:
-            name = row.get('name')
-            brand = row.get('brand', '')
-            description = row.get('description', '')
-            category_name = row.get('category')
-            is_active = row.get('is_active', 'True').lower() in ['true', '1', 'yes']
-            category = None
-            if category_name:
-                category = Category.objects.filter(name=category_name).first()
-            if name and category:
-                # Do not set SKU, let Product.save() auto-generate it
-                Product.objects.get_or_create(
-                    name=name,
-                    defaults={
-                        'brand': brand,
-                        'description': description,
-                        'category': category,
-                        'is_active': is_active,
-                    }
-                )
-                created += 1
-            else:
-                errors.append(row)
-        if errors:
-            messages.warning(request, f"Some rows were skipped due to missing required fields or invalid category: {errors}")
-            return redirect(manage_product_view)
-        messages.success(request, f"{created} products added successfully.")
+    """Bulk add / update products from a CSV (see app/services/product_import.py)."""
+    from app.services.product_import import import_products
+
+    upload = request.FILES.get('csv_file')
+    if not upload:
+        messages.error(request, 'Choose a CSV file to upload.')
         return redirect(manage_product_view)
-    return render(request, 'products/bulk_add_products.html')
+    result = import_products(upload.read())
+    if result.ok:
+        msg = f'Products imported: {result.created} added, {result.updated} updated.'
+        if result.new_values:
+            shown = ', '.join(result.new_values[:10]) + (' ...' if len(result.new_values) > 10 else '')
+            msg += f' New compatibility values: {shown}.'
+        messages.success(request, msg)
+    else:
+        shown = '; '.join(f'line {line}: {msg}' for line, msg in result.errors[:8])
+        more = f' (and {len(result.errors) - 8} more)' if len(result.errors) > 8 else ''
+        messages.error(request, f'Nothing was imported. Fix these rows and upload again: {shown}{more}.')
+    return redirect(manage_product_view)
+
 
 @login_required
 def download_product_template_view(request):
-    """
-    Provides a CSV template for bulk product upload.
-    """
+    """CSV template for the product bulk upload."""
     response = HttpResponse(content_type='text/csv')
     response['Content-Disposition'] = 'attachment; filename="product_template.csv"'
     writer = csv.writer(response)
-    writer.writerow(['name', 'brand', 'description', 'category', 'is_active'])
-    writer.writerow(['Example Product', 'BrandX', 'Description here', 'CategoryName', 'True'])
+    writer.writerow(['name', 'sku', 'brand', 'description', 'barcode', 'category', 'is_active', 'compatible_with'])
+    writer.writerow(['Brake Shoe AX100', '', 'Bosch', 'Rear brake shoe', '', 'CategoryName', 'True',
+                     'Vehicle: Suzuki AX100; Vehicle: Bajaj Boxer'])
+    writer.writerow(['PVC Elbow 1/2"', '', '', '', '', 'CategoryName', 'True', 'Pipe size: 1/2 inch'])
     return response
 
 def product_autocomplete(request):
@@ -1123,9 +1114,10 @@ def products_search_api(request):
     products = Product.objects.filter(
         Q(name__icontains=search_query) |
         Q(sku__icontains=search_query) |
-        Q(brand__icontains=search_query),
+        Q(brand__icontains=search_query) |
+        Q(compatible_with__name__icontains=search_query),
         is_active=True
-    ).order_by('name')[:limit]
+    ).distinct().order_by('name')[:limit]
     
     results = []
     for product in products:

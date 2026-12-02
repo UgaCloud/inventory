@@ -19,6 +19,23 @@ class ProductForm(ModelForm):
             'description': Textarea(attrs={'rows': 3}),
         }
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        from app.models.products import CompatibilityValue
+        from app.services.compatibility import grouped
+        values = list(CompatibilityValue.objects.select_related('type'))
+        if not values:
+            # Feature not set up: leave the field out (and the product's
+            # compatibility untouched on save)
+            del self.fields['compatible_with']
+            return
+        field = self.fields['compatible_with']
+        field.widget.attrs.update({'class': 'select2 compat-select', 'style': 'width:100%',
+                                   'data-placeholder': 'Search vehicles, sizes, models...'})
+        field.help_text = 'What this product fits. Set up the list under Inventory > Compatibility.'
+        # Grouped by type in the dropdown
+        field.widget.choices = [(type_name, [(v.pk, v.name) for v in group]) for type_name, group in grouped(values)]
+
 class CategoryForm(ModelForm):
     class Meta:
         model = Category

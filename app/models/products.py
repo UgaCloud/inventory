@@ -25,6 +25,42 @@ class UnitOfMeasure(models.Model):
         return self.name
 
 
+class CompatibilityType(models.Model):
+    """
+    What a business matches its products against, set up per business:
+    "Vehicle" for a spares shop; "Pipe size", "Thread" or "Tool brand" for a
+    hardware shop; "Phone model" for an accessories shop.
+    """
+    name = models.CharField(max_length=60, unique=True)
+    description = models.CharField(max_length=255, blank=True)
+
+    class Meta:
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+
+
+class CompatibilityValue(models.Model):
+    """One thing a product can fit: "Bajaj Boxer 2015-2020", "1/2 inch", "M8"."""
+    type = models.ForeignKey(CompatibilityType, on_delete=models.CASCADE, related_name='values')
+    name = models.CharField(max_length=120)
+
+    class Meta:
+        ordering = ['type__name', 'name']
+        constraints = [models.UniqueConstraint(fields=['type', 'name'], name='unique_compatibility_value')]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        self.name = (self.name or '').strip()
+        if self.type_id and CompatibilityValue.objects.filter(
+                type_id=self.type_id, name__iexact=self.name).exclude(pk=self.pk).exists():
+            raise ValidationError({'name': f'"{self.name}" already exists under {self.type}.'})
+
+    def __str__(self):
+        return f'{self.type.name}: {self.name}'
+
+
 class Product(models.Model):
     name = models.CharField(max_length=255)
     sku = models.CharField(max_length=100, unique=True, blank=True)  
@@ -32,6 +68,9 @@ class Product(models.Model):
     description = models.TextField(blank=True, null=True)
     barcode = models.CharField(max_length=100, unique=True, blank=True, null=True)
     category = models.ForeignKey(Category, on_delete=models.SET_NULL, null=True, blank=True, related_name='products')
+    # What the product fits (vehicles, sizes, models...; see CompatibilityType)
+    compatible_with = models.ManyToManyField(CompatibilityValue, blank=True, related_name='products',
+                                             verbose_name='Fits / compatible with')
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
