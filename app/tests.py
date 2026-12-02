@@ -1888,3 +1888,60 @@ class PaymentStoreTests(DailyCashSummaryTests.__base__):
         self.sale(0, self.cash, total=500, store=self.other, customer=self.customer)
         r = self.client.get(reverse('customer_detail', args=[self.customer.pk]))
         self.assertEqual(r.context['payment_form'].initial['store'], self.other.pk)
+
+
+class ExpensePageTests(DailyCashSummaryTests.__base__):
+    """Expense list, add/edit and the category page."""
+
+    setUp = DailyCashSummaryTests.setUp
+
+    def login(self):
+        self.client.force_login(self.admin)
+
+    def test_list_filters_by_date_without_a_store(self):
+        from datetime import timedelta
+        from app.models.expense import Expense
+        Expense.objects.create(store=self.store, amount=100, user='x', payment_method=self.cash,
+                               date=self.today - timedelta(days=10))
+        Expense.objects.create(store=self.other, amount=200, user='x', payment_method=self.cash)
+        self.login()
+        r = self.client.get(reverse('expense_list'), {'start_date': self.yesterday.isoformat()})
+        self.assertEqual([int(e.amount) for e in r.context['expenses']], [200])
+        self.assertEqual(r.context['total_expenses'], 200)
+
+    def test_add_records_user_and_backdated_day_counts_in_that_days_cash(self):
+        from app.models.expense import Expense
+        from app.services.daily_cash import compute_day
+        self.login()
+        data = {'store': self.store.pk, 'amount': '500', 'payment_method': self.cash.pk,
+                'date': self.yesterday.isoformat()}
+        self.client.post(reverse('add_expense_page'), data)
+        e = Expense.objects.get()
+        self.assertEqual((e.user, e.date), ('boss', self.yesterday))
+        self.assertEqual(compute_day(self.store, self.yesterday).expenses, 500)
+        from datetime import timedelta
+        r = self.client.post(reverse('add_expense_page'), dict(data, date=(self.today + timedelta(days=1)).isoformat()))
+        self.assertIn('date', r.context['form'].errors)
+        self.assertEqual(Expense.objects.count(), 1)
+
+    def test_category_add_edit_delete(self):
+        from app.models.expense import Expense, ExpenseCategory
+        self.login()
+        self.client.post(reverse('add_expense_category_page'), {'name': 'Rent'})
+        cat = ExpenseCategory.objects.get(name='Rent')
+        r = self.client.post(reverse('edit_expense_category_page', args=[cat.pk]), {'name': 'Shop rent'})
+        self.assertRedirects(r, reverse('expensecategory_list'))
+        e = Expense.objects.create(store=self.store, amount=1, user='x', category_id=cat.pk)
+        self.assertEqual(self.client.get(reverse('delete_expensecategory_page', args=[cat.pk])).status_code, 405)
+        self.client.post(reverse('delete_expensecategory_page', args=[cat.pk]))
+        self.assertFalse(ExpenseCategory.objects.exists())
+        e.refresh_from_db()
+        self.assertIsNone(e.category)
+
+    def test_category_page_buttons_are_inside_their_forms(self):
+        import re
+        self.login()
+        html = self.client.get(reverse('expensecategory_list')).content.decode()
+        for form_id in ('delete-category-form', 'category-form'):
+            block = re.search(r'<form[^>]*id="%s".*?</form>' % form_id, html, re.S).group(0)
+            self.assertIn('type="submit"', block)

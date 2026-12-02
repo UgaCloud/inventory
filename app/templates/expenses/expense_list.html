@@ -21,6 +21,55 @@
     </div>
 
     <div class="card">
+        <div class="card-body">
+            <form method="get" class="row g-2 align-items-end">
+                <div class="col-md-3">
+                    <label class="form-label">Store</label>
+                    <select name="store" class="form-select">
+                        <option value="">All stores</option>
+                        {% for store in stores %}
+                        <option value="{{ store.id }}" {% if store.id|stringformat:'s' == selected_store %}selected{% endif %}>{{ store.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label">From</label>
+                    <input type="date" name="start_date" class="form-control" value="{{ selected_start_date }}">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label">To</label>
+                    <input type="date" name="end_date" class="form-control" value="{{ selected_end_date }}">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label">Paid by</label>
+                    <select name="payment_method" class="form-select">
+                        <option value="">Any method</option>
+                        {% for m in payment_methods %}
+                        <option value="{{ m.id }}" {% if m.id|stringformat:'s' == selected_payment_method %}selected{% endif %}>{{ m.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-3 d-flex gap-2">
+                    <button type="submit" class="btn btn-primary">Filter</button>
+                    {% if filtered %}<a href="{% url 'expense_list' %}" class="btn btn-outline-secondary">Clear</a>{% endif %}
+                </div>
+            </form>
+            <div class="d-flex flex-wrap gap-4 mt-3 pt-3 border-top">
+                <div>
+                    <div class="fs-13 text-muted">Total{% if filtered %} (filtered){% endif %}</div>
+                    <div class="fs-18 fw-bold">UGX {{ total_expenses|floatformat:0|intcomma }}</div>
+                </div>
+                {% for row in expenses_by_category %}
+                <div>
+                    <div class="fs-13 text-muted">{{ row.category__name|default:"No category" }}</div>
+                    <div class="fs-16 fw-medium">{{ row.total|floatformat:0|intcomma }}</div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
         <div class="card-header d-flex align-items-center justify-content-between flex-wrap row-gap-3">
             <div class="search-set">
                 <div class="search-input">
@@ -41,9 +90,11 @@
                                 </label>
                             </th>
                             <th># </th>
-                            <th>Category</th>
-                            <th>Amount</th>
                             <th>Date</th>
+                            <th>Store</th>
+                            <th>Category</th>
+                            <th class="text-end">Amount (UGX)</th>
+                            <th>Paid by</th>
                             <th>Description</th>
                             <th>Reference</th>
                             <th>User</th>
@@ -63,11 +114,13 @@
                                     </label>
                                 </td>
                                 <td>{{ forloop.counter }}</td>
-                                <td>{{ expense.category }}</td>
-                                <td>{{ expense.amount|intcomma }}/-</td>
-                                <td>{{ expense.date }}</td>
-                                <td>{{ expense.description }}</td>
-                                <td>{{ expense.reference }}</td>
+                                <td class="text-nowrap" data-order="{{ expense.date|date:'Y-m-d' }}">{{ expense.date|date:"d M Y" }}</td>
+                                <td>{{ expense.store.name }}</td>
+                                <td>{{ expense.category|default:"—" }}</td>
+                                <td class="text-end" data-order="{{ expense.amount }}">{{ expense.amount|floatformat:0|intcomma }}</td>
+                                <td>{{ expense.payment_method.name|default:"—" }}</td>
+                                <td>{{ expense.description|default:"" }}</td>
+                                <td>{{ expense.reference|default:"—" }}</td>
                                 <td>{{ expense.user }}</td>
                                 <td>
                                     {% if expense.attachment %}
