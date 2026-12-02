@@ -109,7 +109,7 @@
         <div class="ms-2">
           <p class="text-white mb-1">Total Sales</p>
           <div class="d-inline-flex align-items-center flex-wrap gap-2">
-            <h4 class="text-white">UGX {{ total_sales|intcomma }}</h4>
+            <h4 class="text-white">UGX {{ total_sales|floatformat:0|intcomma }}</h4>
             {% include 'basic/dashboards/_trend_badge.html' with value=trends.sales good='up' period=trends.period %}
           </div>
         </div>
@@ -125,7 +125,7 @@
         <div class="ms-2">
           <p class="text-white mb-1">Total Purchases</p>
           <div class="d-inline-flex align-items-center flex-wrap gap-2">
-            <h4 class="text-white">UGX {{ total_purchases|intcomma }}</h4>
+            <h4 class="text-white">UGX {{ total_purchases|floatformat:0|intcomma }}</h4>
             {% include 'basic/dashboards/_trend_badge.html' with value=trends.purchases good='down' period=trends.period %}
           </div>
         </div>
@@ -141,7 +141,7 @@
         <div class="ms-2">
           <p class="text-white mb-1">Total Expenses</p>
           <div class="d-inline-flex align-items-center flex-wrap gap-2">
-            <h4 class="text-white">UGX {{ total_expenses|intcomma }}</h4>
+            <h4 class="text-white">UGX {{ total_expenses|floatformat:0|intcomma }}</h4>
             {% include 'basic/dashboards/_trend_badge.html' with value=trends.expenses good='down' period=trends.period %}
           </div>
         </div>
@@ -157,7 +157,7 @@
         <div class="ms-2">
           <p class="text-white mb-1">Net Profit</p>
           <div class="d-inline-flex align-items-center flex-wrap gap-2">
-            <h4 class="text-white">UGX {{ net_profit|intcomma}}</h4>
+            <h4 class="text-white">UGX {{ net_profit|floatformat:0|intcomma }}</h4>
             {% include 'basic/dashboards/_trend_badge.html' with value=trends.net_profit good='up' period=trends.period %}
           </div>
         </div>
@@ -175,7 +175,7 @@
           class="d-flex align-items-center justify-content-between mb-3 pb-3 border-bottom"
         >
           <div>
-            <h4 class="mb-1">UGX {{ net_profit|floatformat:0 }}</h4>
+            <h4 class="mb-1">UGX {{ net_profit|floatformat:0|intcomma }}</h4>
             <p>Profit</p>
           </div>
           <span class="revenue-icon bg-cyan-transparent text-cyan">
@@ -231,7 +231,7 @@
           class="d-flex align-items-center justify-content-between mb-3 pb-3 border-bottom"
         >
           <div>
-            <h4 class="mb-1">UGX {{ total_expenses|floatformat:0 }}</h4>
+            <h4 class="mb-1">UGX {{ total_expenses|floatformat:0|intcomma }}</h4>
             <p>Total Expenses</p>
           </div>
           <span class="revenue-icon bg-orange-transparent text-orange">
@@ -651,7 +651,7 @@
                         {{ sale.status|title }}
                       </span>
                     </td>
-                    <td class="fs-16 fw-bold text-gray-9">UGX {{ sale.total_amount|intcomma }}</td>
+                    <td class="fs-16 fw-bold text-gray-9">UGX {{ sale.total_amount|floatformat:0|intcomma }}</td>
                   </tr>
                   {% empty %}
                   <tr><td colspan="4" class="text-center">No recent sales found.</td></tr>
@@ -683,7 +683,7 @@
                         <i class="ti ti-circle-filled fs-5 me-1"></i>{{ purchase.status|title }}
                       </span>
                     </td>
-                    <td class="text-gray-9">UGX {{ purchase.total_cost|intcomma }}</td>
+                    <td class="text-gray-9">UGX {{ purchase.total_cost|floatformat:0|intcomma }}</td>
                   </tr>
                   {% empty %}
                   <tr><td colspan="4" class="text-center">No recent purchases found.</td></tr>
@@ -714,7 +714,7 @@
                       </h6>
                     </td>
                     <td>{{ expense.category.name|default:"-" }}</td>
-                    <td class="text-gray-9">UGX {{ expense.amount|intcomma }}</td>
+                    <td class="text-gray-9">UGX {{ expense.amount|floatformat:0|intcomma }}</td>
                   </tr>
                   {% empty %}
                   <tr><td colspan="4" class="text-center">No expenses found.</td></tr>
@@ -951,7 +951,7 @@
             </div>
           </div>
           <div class="text-end">
-            <h5>UGX {{ customer.total_sales|intcomma }}</h5>
+            <h5>UGX {{ customer.total_sales|floatformat:0|intcomma }}</h5>
           </div>
         </div>
         {% empty %}
