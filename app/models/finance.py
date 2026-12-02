@@ -35,7 +35,15 @@ class DailyCashSummary(models.Model):
     closing_balance = models.DecimalField(max_digits=12, decimal_places=0)
     calculated_balance = models.DecimalField(max_digits=12, decimal_places=0)
     note = models.TextField(blank=True, null=True)
-    
+    # Cash only (payment method "Cash"); see app/services/daily_cash.py
+    cash_in = models.DecimalField(max_digits=12, decimal_places=0, default=0)
+    cash_out = models.DecimalField(max_digits=12, decimal_places=0, default=0)
+    # True when an admin counted the till: closing_balance is then the counted
+    # cash. False for automatic summaries: closing_balance = calculated_balance.
+    cash_counted = models.BooleanField(default=False)
+    closed_by = models.CharField(max_length=150, blank=True, default='')
+    closed_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         unique_together = ("store", "date")
 

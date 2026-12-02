@@ -33,42 +33,45 @@
   </div>
 </div>
 
-<!-- Close Day -->
+<!-- Close Day: count the cash in the till (cash only), admins only -->
 <div class="card">
+  <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <div>
+      <h5 class="card-title mb-0">Close the Day</h5>
+      <p class="fs-12 text-muted mb-0">Count the cash in the till; it's checked against cash sales, customers' cash payments, refunds and cash expenses.</p>
+    </div>
+    <a href="{% url 'daily_cash_list' %}" class="fs-13 fw-medium text-decoration-underline">Past summaries</a>
+  </div>
   <div class="card-body">
-    <form
-      id="close-day-form"
-      class="row row-gap-2 align-items-end mb-3"
-      method="post"
-      action="{% url 'close_day' %}"
-    >
+    <form id="close-day-form" class="row row-gap-2 align-items-end mb-3" method="post" action="{% url 'close_day' %}">
       {% csrf_token %}
+      <input type="hidden" name="confirm_overwrite" value="">
       <div class="col-md-3">
         <label class="form-label">Store</label>
         <select name="store_id" class="form-select" required>
-          <option value="">Select Store</option>
-          {% for store in stores %}
+          <option value="">Select store</option>
+          {% for store in stores %}{% if store.is_active %}
           <option value="{{ store.id }}">{{ store.name }}</option>
-          {% endfor %}
+          {% endif %}{% endfor %}
         </select>
       </div>
-      <div class="col-md-3">
+      <div class="col-md-2">
         <label class="form-label">Date</label>
-        <input
-          type="date"
-          name="date"
-          class="form-control"
-          value="{{ selected_end_date}}"
-          required
-        />
+        <input type="date" name="date" class="form-control" value="{{ selected_end_date }}" max="{{ selected_end_date }}" required />
       </div>
-      <div class="col-md-3 mt-2">
-        <button class="btn btn-warning" type="submit">
-          Close Day (Generate Daily Summary)
-        </button>
+      <div class="col-md-2">
+        <label class="form-label">Cash counted (UGX)</label>
+        <input type="number" name="counted_cash" class="form-control" min="0" step="1" inputmode="numeric" required />
+      </div>
+      <div class="col-md-3">
+        <label class="form-label">Note <span class="text-muted fs-12">(optional)</span></label>
+        <input type="text" name="note" class="form-control" maxlength="500" />
+      </div>
+      <div class="col-md-2">
+        <button class="btn btn-warning w-100" type="submit">Close Day</button>
       </div>
     </form>
-    <div id="close-day-result"></div>
+    <div id="close-day-result" aria-live="polite"></div>
   </div>
 </div>
 
@@ -1202,33 +1205,72 @@
 <script>
   document.addEventListener('DOMContentLoaded', function() {
     // Close day form submission
-    document.getElementById('close-day-form').addEventListener('submit', function(e) {
-      e.preventDefault();
-      const form = e.target;
-      const data = new FormData(form);
-      fetch(form.action, {
-        method: 'POST',
-        headers: { 'X-CSRFToken': data.get('csrfmiddlewaretoken') },
-        body: data,
-      })
-        .then((response) => response.json())
-        .then((data) => {
-          const resultDiv = document.getElementById('close-day-result');
-          if (data.success) {
-            resultDiv.innerHTML =
-              '<div class="alert alert-success">Day closed and summary generated successfully!</div>';
-          } else {
-            resultDiv.innerHTML =
-              '<div class="alert alert-danger">Error: ' +
-              (data.error || 'Unknown error') +
-              '</div>';
-          }
+    (function () {
+      var form = document.getElementById('close-day-form');
+      var resultDiv = document.getElementById('close-day-result');
+      var ugx = function (n) { return 'UGX ' + Number(n || 0).toLocaleString(); };
+      var esc = function (t) { var d = document.createElement('div'); d.textContent = t == null ? '' : String(t); return d.innerHTML; };
+
+      function showSummary(s) {
+        var diff = s.difference;
+        var diffText = diff === 0 ? '<span class="text-success">Balanced</span>'
+          : diff > 0 ? '<span class="text-warning">' + ugx(diff) + ' over</span>'
+          : '<span class="text-danger">' + ugx(-diff) + ' short</span>';
+        var rows = [
+          ['Opening balance', ugx(s.opening)],
+          ['+ Cash sales', ugx(s.cash_sales)],
+          ["+ Customers' cash payments", ugx(s.customer_payments)],
+          ['− Refunds (cancelled cash sales)', ugx(s.refunds)],
+          ['− Cash expenses', ugx(s.expenses)],
+          ['<strong>Expected in till</strong>', '<strong>' + ugx(s.expected) + '</strong>'],
+          ['<strong>Counted</strong>', '<strong>' + ugx(s.counted) + '</strong>'],
+          ['<strong>Difference</strong>', '<strong>' + diffText + '</strong>']
+        ];
+        var html = '<div class="alert ' + (diff === 0 ? 'alert-success' : 'alert-warning') + ' mb-0">'
+          + '<div class="fw-medium mb-2">' + esc(s.store) + ' closed for ' + esc(s.date) + '</div>'
+          + '<table class="table table-sm mb-0 bg-transparent" style="max-width:460px">'
+          + rows.map(function (r) { return '<tr><td class="bg-transparent">' + r[0] + '</td><td class="text-end bg-transparent">' + r[1] + '</td></tr>'; }).join('')
+          + '</table>';
+        if (s.unassigned_payments && s.unassigned_payments.length) {
+          html += '<p class="fs-12 mb-0 mt-2">Not counted: cash payments not linked to any sale, so their store is unknown: '
+            + s.unassigned_payments.map(function (p) { return esc(p.customer) + ' ' + ugx(p.amount); }).join(', ') + '.</p>';
+        }
+        resultDiv.innerHTML = html + '</div>';
+      }
+
+      function submit(confirmOverwrite) {
+        form.elements['confirm_overwrite'].value = confirmOverwrite ? '1' : '';
+        var data = new FormData(form);
+        var btn = form.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        fetch(form.action, {
+          method: 'POST',
+          headers: { 'X-CSRFToken': data.get('csrfmiddlewaretoken') },
+          body: data,
         })
-        .catch(() => {
-          document.getElementById('close-day-result').innerHTML =
-            '<div class="alert alert-danger">Request failed.</div>';
-        });
-    });
+          .then(function (response) { return response.json(); })
+          .then(function (data) {
+            if (data.success) {
+              showSummary(data.summary);
+            } else if (data.needs_confirmation) {
+              resultDiv.innerHTML = '<div class="alert alert-warning d-flex flex-wrap align-items-center gap-2 mb-0">'
+                + '<span>' + esc(data.error) + '</span>'
+                + '<button type="button" class="btn btn-sm btn-warning" id="close-day-again">Close again</button>'
+                + '<button type="button" class="btn btn-sm btn-outline-secondary" id="close-day-cancel">Cancel</button></div>';
+              document.getElementById('close-day-again').onclick = function () { submit(true); };
+              document.getElementById('close-day-cancel').onclick = function () { resultDiv.innerHTML = ''; };
+            } else {
+              resultDiv.innerHTML = '<div class="alert alert-danger mb-0">' + esc(data.error || 'Unknown error') + '</div>';
+            }
+          })
+          .catch(function () {
+            resultDiv.innerHTML = '<div class="alert alert-danger mb-0">Request failed.</div>';
+          })
+          .finally(function () { btn.disabled = false; });
+      }
+
+      form.addEventListener('submit', function (e) { e.preventDefault(); submit(false); });
+    })();
 
     // Top Categories pie: one data set per Today / Weekly / Monthly period
     var categoryData = JSON.parse(document.getElementById('top-categories-by-period').textContent);

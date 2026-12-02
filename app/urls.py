@@ -226,6 +226,7 @@ urlpatterns = [
 
     # Manual close day (DailyCashSummary) URL
     path('finance/close_day/', close_day_view, name='close_day'),
+    path('finance/daily-cash/', daily_cash_list_view, name='daily_cash_list'),
     path('products/categories/bulk-add/', bulk_add_categories_view, name='bulk_add_categories'),
     path('products/categories/bulk-template/', download_category_template_view, name='download_category_template'),
     path('products/bulk-add/', bulk_add_products_view, name='bulk_add_products'),

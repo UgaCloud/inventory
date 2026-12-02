@@ -1588,3 +1588,144 @@ class ProductStockChartTests(TestCase):
         data = stock_chart_data(self.p, date_from=start, date_to=timezone.localdate())
         self.assertEqual(data['level'][0]['y'], 80)  # both purchases happened before the range
         self.assertEqual(sum(data['flow']['stock_in']), 0)
+
+
+class DailyCashSummaryTests(TestCase):
+    """Close the day: cash only, admins only, balances carried forward."""
+
+    def setUp(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from app.models.finance import PaymentMethod
+        from app.models.customers import Customer
+        self.admin = User.objects.create_superuser('boss', 'b@example.com', 'pw')
+        self.clerk = User.objects.create_user('clerk', 'c@example.com', 'pw')
+        self.cash = PaymentMethod.objects.create(name='Cash')
+        self.momo = PaymentMethod.objects.create(name='Mobile Money')
+        self.store = StoreLocation.objects.create(name='Alpha')
+        self.other = StoreLocation.objects.create(name='Beta')
+        self.customer = Customer.objects.create(name='Jane')
+        self.today = timezone.localdate()
+        self.yesterday = self.today - timedelta(days=1)
+
+    def sale(self, paid, method, total=None, store=None, customer=None):
+        return Sales.objects.create(store=store or self.store, recorded_by=self.admin, payment_method=method,
+                                    total_amount=total if total is not None else paid, amount_paid=paid,
+                                    balance=(total or paid) - paid, customer=customer)
+
+    def test_counts_cash_only(self):
+        from app.services.daily_cash import compute_day
+        from app.models.expense import Expense
+        self.sale(1000, self.cash)
+        self.sale(5000, self.momo)                    # not cash
+        self.sale(300, self.cash, total=2000)         # credit sale: only what was paid
+        self.sale(700, self.cash, store=self.other)   # other store
+        Expense.objects.create(store=self.store, amount=200, user='boss', payment_method=self.cash)
+        Expense.objects.create(store=self.store, amount=900, user='boss', payment_method=self.momo)
+        figures = compute_day(self.store, self.today)
+        self.assertEqual((figures.cash_sales, figures.expenses), (1300, 200))
+        self.assertEqual(figures.expected, 1100)
+
+    def test_later_cash_payment_counts_for_the_store_of_the_sale(self):
+        from app.services.daily_cash import compute_day
+        from app.models.customers import Payment, PaymentAllocation
+        credit = self.sale(0, self.cash, total=4000, customer=self.customer)
+        payment = Payment.objects.create(customer=self.customer, amount=1500, payment_method=self.cash)
+        PaymentAllocation.objects.create(payment=payment, sale=credit, amount=1500)
+        lone = Payment.objects.create(customer=self.customer, amount=999, payment_method=self.cash)
+        figures = compute_day(self.store, self.today)
+        self.assertEqual(figures.customer_payments, 1500)
+        self.assertEqual(figures.unassigned_payments, [lone])
+        self.assertEqual(compute_day(self.other, self.today).customer_payments, 0)
+
+    def test_cancelled_cash_sale_is_refunded(self):
+        from django.utils import timezone
+        from app.services.daily_cash import compute_day
+        sale = self.sale(800, self.cash)
+        Sales.objects.filter(pk=sale.pk).update(is_cancelled=True, cancelled_at=timezone.now())
+        figures = compute_day(self.store, self.today)
+        self.assertEqual((figures.cash_sales, figures.refunds, figures.expected), (800, 800, 0))
+
+    def test_opening_is_latest_earlier_closing_and_later_days_follow(self):
+        from datetime import timedelta
+        from app.models.finance import DailyCashSummary
+        from app.services.daily_cash import close_day
+        three_days_ago = self.today - timedelta(days=3)
+        close_day(self.store, three_days_ago, user=self.admin, counted=5000)
+        later, _ = close_day(self.store, self.yesterday)          # skips a day: still opens at 5000
+        self.assertEqual(later.opening_balance, 5000)
+        close_day(self.store, three_days_ago, user=self.admin, counted=6000)  # recount the earlier day
+        later.refresh_from_db()
+        self.assertEqual((later.opening_balance, later.closing_balance), (6000, 6000))
+        self.assertEqual(DailyCashSummary.objects.count(), 2)
+
+    def test_counted_cash_gives_discrepancy(self):
+        from app.services.daily_cash import close_day
+        self.sale(1000, self.cash)
+        summary, _ = close_day(self.store, self.today, user=self.admin, counted=900)
+        self.assertTrue(summary.cash_counted)
+        self.assertEqual((summary.calculated_balance, summary.closing_balance, summary.discrepancy), (1000, 900, -100))
+
+    def post_close(self, user=None, **data):
+        if user:
+            self.client.force_login(user)
+        payload = {'store_id': self.store.pk, 'date': self.today.isoformat(), 'counted_cash': '0'}
+        payload.update(data)
+        return self.client.post(reverse('close_day'), payload)
+
+    def test_logged_out_user_cannot_close(self):
+        from app.models.finance import DailyCashSummary
+        r = self.post_close()
+        self.assertEqual(r.status_code, 302)
+        self.assertFalse(DailyCashSummary.objects.exists())
+
+    def test_only_admins_can_close(self):
+        from app.models.finance import DailyCashSummary
+        from app.services.daily_cash import is_admin_user
+        self.assertFalse(is_admin_user(self.clerk))
+        r = self.post_close(self.clerk)
+        self.assertIn(r.status_code, (403,))
+        self.assertFalse(DailyCashSummary.objects.exists())
+
+    def test_admin_role_counts_as_admin(self):
+        from app.models.human_resource import Role, UserProfile
+        from app.services.daily_cash import is_admin_user
+        role = Role.objects.create(name='Admin', is_superuser=True)
+        profile, _ = UserProfile.objects.get_or_create(user=self.clerk)
+        profile.roles.add(role)
+        self.clerk.refresh_from_db()
+        self.assertTrue(is_admin_user(self.clerk))
+
+    def test_future_date_and_bad_count_are_refused(self):
+        from datetime import timedelta
+        r = self.post_close(self.admin, date=(self.today + timedelta(days=1)).isoformat())
+        self.assertEqual(r.status_code, 400)
+        r = self.post_close(self.admin, counted_cash='')
+        self.assertEqual(r.status_code, 400)
+
+    def test_reclosing_a_counted_day_needs_confirmation(self):
+        from app.models.finance import DailyCashSummary
+        self.assertEqual(self.post_close(self.admin, counted_cash='500').json()['summary']['counted'], 500)
+        r = self.post_close(counted_cash='700')
+        self.assertEqual(r.status_code, 409)
+        self.assertTrue(r.json()['needs_confirmation'])
+        self.assertEqual(DailyCashSummary.objects.get().closing_balance, 500)
+        r = self.post_close(counted_cash='700', confirm_overwrite='1')
+        self.assertEqual(r.json()['summary']['counted'], 700)
+
+    def test_daily_cash_page_is_admin_only(self):
+        self.client.force_login(self.clerk)
+        self.assertEqual(self.client.get(reverse('daily_cash_list')).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(reverse('daily_cash_list')).status_code, 200)
+
+    def test_nightly_command_summarises_yesterday_and_keeps_counted_days(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from app.models.finance import DailyCashSummary
+        from app.services.daily_cash import close_day
+        close_day(self.other, self.yesterday, user=self.admin, counted=1234)
+        call_command('generate_daily_cash_summaries', stdout=StringIO())
+        auto = DailyCashSummary.objects.get(store=self.store, date=self.yesterday)
+        self.assertFalse(auto.cash_counted)
+        self.assertEqual(DailyCashSummary.objects.get(store=self.other).closing_balance, 1234)

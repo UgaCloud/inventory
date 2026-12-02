@@ -203,6 +203,7 @@ MENU_MODULE_MAP = {
     'delete_banktransaction_page': 16,
     'cashflow_list': 16,
     'close_day': 16,
+    'daily_cash_list': 16,
 }
 
 # A module that also grants other modules' pages. Finance (6) has no pages
