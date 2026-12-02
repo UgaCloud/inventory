@@ -26,6 +26,49 @@
     </div>
 </form>
 
+{{ stock_chart|json_script:"stock-chart-data" }}
+{% with unit=base_unit.name|default:"base units" %}
+<div class="row viz-root">
+    <div class="col-lg-7 d-flex">
+        <div class="card flex-fill">
+            <div class="card-header">
+                <h5 class="card-title mb-0">Stock level</h5>
+                <p class="fs-12 text-muted mb-0">
+                    {% if selected_store %}{{ selected_store.name }}{% else %}All stores combined{% endif %},
+                    in {{ unit }}, after each movement
+                </p>
+            </div>
+            <div class="card-body">
+                {% if stock_chart.level %}
+                <div class="viz-box"><canvas id="stock-level-chart" role="img"
+                    aria-label="Stock level of {{ product.name }} over time. The table below lists every movement."></canvas></div>
+                {% else %}
+                <p class="text-muted text-center my-5">No stock movements in this range.</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-5 d-flex">
+        <div class="card flex-fill">
+            <div class="card-header">
+                <h5 class="card-title mb-0">Stock in vs out</h5>
+                <p class="fs-12 text-muted mb-0">
+                    Per {{ stock_chart.flow.bucket|default:"period" }}, in {{ unit }}{% if stock_chart.all_stores %}; transfers between stores left out{% endif %}
+                </p>
+            </div>
+            <div class="card-body">
+                {% if stock_chart.flow.labels %}
+                <div class="viz-box"><canvas id="stock-flow-chart" role="img"
+                    aria-label="Stock received and stock sent out of {{ product.name }} per {{ stock_chart.flow.bucket }}. The table below lists every movement."></canvas></div>
+                {% else %}
+                <p class="text-muted text-center my-5">No stock movements in this range.</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+{% endwith %}
+
 {% if stock_movements %}
 <div class="table-responsive">
     <table class="table" id="history-table">
@@ -86,5 +129,164 @@ document.addEventListener('DOMContentLoaded', function () {
     // Picking a store applies it straight away, as before
     var store = document.getElementById('history-store');
     if (store) store.addEventListener('change', function () { store.form.submit(); });
+});
+</script>
+
+<style>
+    .viz-root {
+        --surface-1: #ffffff;
+        --text-primary: #191919;
+        --text-secondary: #666666;
+        --grid: #ececec;
+        --series-in: #257de0;   /* categorical slot 1 (blue) */
+        --series-out: #ec4647;  /* categorical slot 8 (red): opposite pole to blue */
+        --reference: #8a8a8a;
+    }
+    .viz-root .viz-box { position: relative; height: 260px; }
+</style>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    var data = JSON.parse(document.getElementById('stock-chart-data').textContent);
+    if (!window.Chart) return;
+    var root = document.querySelector('.viz-root');
+    var css = getComputedStyle(root);
+    var v = function (name) { return css.getPropertyValue(name).trim(); };
+    var unit = '{{ base_unit.name|default:"base units"|escapejs }}';
+    var nf = new Intl.NumberFormat();
+    var fmtDate = function (ms) {
+        return new Date(ms).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' });
+    };
+    var baseFont = { family: getComputedStyle(document.body).fontFamily, size: 12 };
+    var axisCommon = {
+        grid: { color: v('--grid'), drawTicks: false },
+        border: { display: false },
+        ticks: { color: v('--text-secondary'), font: baseFont, padding: 6 }
+    };
+    var tooltipCommon = {
+        backgroundColor: v('--surface-1'),
+        titleColor: v('--text-primary'),
+        bodyColor: v('--text-primary'),
+        borderColor: v('--grid'),
+        borderWidth: 1,
+        padding: 10,
+        boxPadding: 4,
+        usePointStyle: true
+    };
+
+    // ── Stock level: step line, one series (+ dashed reorder level) ─────────
+    var levelCanvas = document.getElementById('stock-level-chart');
+    if (levelCanvas && data.level.length) {
+        var xs = data.level.map(function (p) { return p.x; });
+        var datasets = [{
+            label: 'Stock',
+            data: data.level,
+            stepped: 'before',
+            borderColor: v('--series-in'),
+            backgroundColor: v('--series-in'),
+            borderWidth: 2,
+            pointRadius: 0,
+            pointHoverRadius: 5,
+            pointHoverBorderWidth: 2,
+            pointHoverBorderColor: v('--surface-1'),
+            fill: false
+        }];
+        if (data.reorder_level !== null && data.reorder_level !== undefined) {
+            datasets.push({
+                label: 'Reorder level',
+                data: [{ x: Math.min.apply(null, xs), y: data.reorder_level },
+                       { x: Math.max.apply(null, xs), y: data.reorder_level }],
+                borderColor: v('--reference'),
+                borderWidth: 1.5,
+                borderDash: [6, 4],
+                pointRadius: 0,
+                pointHoverRadius: 0,
+                fill: false
+            });
+        }
+        new Chart(levelCanvas, {
+            type: 'line',
+            data: { datasets: datasets },
+            options: {
+                maintainAspectRatio: false,
+                animation: false,
+                parsing: false,
+                interaction: { mode: 'nearest', axis: 'x', intersect: false },
+                scales: {
+                    x: Object.assign({}, axisCommon, {
+                        type: 'linear',
+                        min: Math.min.apply(null, xs),
+                        max: Math.max.apply(null, xs),
+                        grid: { display: false },
+                        ticks: Object.assign({}, axisCommon.ticks, {
+                            maxTicksLimit: 6,
+                            callback: function (val) {
+                                return new Date(val).toLocaleDateString(undefined, { month: 'short', year: '2-digit' });
+                            }
+                        })
+                    }),
+                    y: Object.assign({}, axisCommon, { beginAtZero: true,
+                        ticks: Object.assign({}, axisCommon.ticks, { precision: 0, maxTicksLimit: 5 }) })
+                },
+                plugins: {
+                    // One series: the card title names it; a legend only when the reorder line is there
+                    legend: { display: datasets.length > 1, position: 'top', align: 'end',
+                              labels: { color: v('--text-secondary'), font: baseFont, usePointStyle: true, pointStyle: 'line', boxWidth: 24 } },
+                    tooltip: Object.assign({}, tooltipCommon, {
+                        filter: function (item) { return item.dataset.label === 'Stock'; },
+                        callbacks: {
+                            title: function (items) { return fmtDate(items[0].parsed.x); },
+                            label: function (item) { return ' Stock: ' + nf.format(item.parsed.y) + ' ' + unit; }
+                        }
+                    })
+                }
+            }
+        });
+    }
+
+    // ── Stock in vs out: bars above / below zero on one axis ───────────────
+    var flowCanvas = document.getElementById('stock-flow-chart');
+    if (flowCanvas && data.flow.labels.length) {
+        var barCommon = { borderWidth: 0, borderRadius: 4, borderSkipped: 'start',
+                          barPercentage: 0.8, categoryPercentage: 0.8, maxBarThickness: 28 };
+        new Chart(flowCanvas, {
+            type: 'bar',
+            data: {
+                labels: data.flow.labels,
+                datasets: [
+                    Object.assign({ label: 'Stock in', data: data.flow.stock_in,
+                                    backgroundColor: v('--series-in') }, barCommon),
+                    Object.assign({ label: 'Stock out', data: data.flow.stock_out,
+                                    backgroundColor: v('--series-out') }, barCommon)
+                ]
+            },
+            options: {
+                maintainAspectRatio: false,
+                animation: false,
+                interaction: { mode: 'index', intersect: false },
+                scales: {
+                    x: Object.assign({}, axisCommon, { stacked: true, grid: { display: false },
+                        ticks: Object.assign({}, axisCommon.ticks, { autoSkip: true, maxRotation: 0 }) }),
+                    y: Object.assign({}, axisCommon, { stacked: true,
+                        ticks: Object.assign({}, axisCommon.ticks, { precision: 0, maxTicksLimit: 5,
+                            callback: function (val) { return nf.format(Math.abs(val)); } }),
+                        grid: { color: function (ctx) { return ctx.tick.value === 0 ? v('--reference') : v('--grid'); } } })
+                },
+                plugins: {
+                    legend: { position: 'top', align: 'end',
+                              labels: { color: v('--text-secondary'), font: baseFont, usePointStyle: true, pointStyle: 'rectRounded', boxWidth: 10 } },
+                    tooltip: Object.assign({}, tooltipCommon, {
+                        callbacks: {
+                            label: function (item) { return ' ' + item.dataset.label + ': ' + nf.format(Math.abs(item.parsed.y)) + ' ' + unit; },
+                            footer: function (items) {
+                                var net = items.reduce(function (s, i) { return s + i.parsed.y; }, 0);
+                                return 'Net: ' + (net > 0 ? '+' : '') + nf.format(net) + ' ' + unit;
+                            }
+                        },
+                        footerColor: v('--text-secondary')
+                    })
+                }
+            }
+        });
+    }
 });
 </script>

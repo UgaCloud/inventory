@@ -314,7 +314,7 @@ def get_product_units_json(request, product_id):
 @login_required
 def product_details_view(request, _product_id):
     from app.models.products import StoreLocation
-    from app.services.stock_movements import describe_movements
+    from app.services.stock_movements import describe_movements, stock_chart_data
 
     item = get_product_by_id(product_id=_product_id)
     product_form = ProductForm(instance=item)
@@ -391,6 +391,7 @@ def product_details_view(request, _product_id):
         'selected_store': selected_store,
         'date_from': request.GET.get('date_from', ''),
         'date_to': request.GET.get('date_to', ''),
+        'stock_chart': stock_chart_data(item, selected_store, date_from, date_to),
     }
     return render(request, 'products/product_details.html', context)
 

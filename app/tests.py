@@ -1534,3 +1534,57 @@ class ProductDetailsPageTests(TestCase):
     def test_add_inventory_only_offers_stores_without_this_product(self):
         stores = list(self.client.get(self.url).context['inventory_form'].fields['store'].queryset)
         self.assertEqual(stores, [self.b])
+
+
+class ProductStockChartTests(TestCase):
+    """Stock level / in-vs-out chart data on the product details page."""
+
+    def setUp(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.p = Product.objects.create(name='Salt')
+        ProductUnitPrice.objects.create(product=self.p, unit=self.piece, conversion_factor=1, price=10)
+        self.a = StoreLocation.objects.create(name='Alpha')
+        self.b = StoreLocation.objects.create(name='Beta')
+        now = timezone.now()
+
+        def move(store, kind, qty, balance, days_ago, note=''):
+            m = StockMovement.objects.create(product=self.p, store=store, transaction_type=kind, quantity=qty,
+                                             units_in_stock=balance, note=note, user='t')
+            StockMovement.objects.filter(pk=m.pk).update(timestamp=now - timedelta(days=days_ago))
+
+        move(self.a, 'IN', 50, 50, 20, 'Purchase Order')
+        move(self.b, 'IN', 30, 30, 15, 'Purchase Order')
+        move(self.a, 'stock_transfer_out', -10, 40, 10)
+        move(self.b, 'stock_transfer_in', 10, 40, 10)
+        move(self.a, 'OUT', -5, 35, 5, 'Sale')
+
+    def test_all_stores_level_carries_each_store_forward(self):
+        from app.services.stock_movements import stock_chart_data
+        data = stock_chart_data(self.p)
+        self.assertEqual([p['y'] for p in data['level']], [50, 80, 70, 80, 75, 75])
+
+    def test_all_stores_flow_leaves_out_transfers_between_stores(self):
+        from app.services.stock_movements import stock_chart_data
+        flow = stock_chart_data(self.p)['flow']
+        self.assertEqual(flow['bucket'], 'week')
+        self.assertEqual(sum(flow['stock_in']), 80)
+        self.assertEqual(sum(flow['stock_out']), -5)
+
+    def test_one_store_counts_its_transfers_and_has_reorder_level(self):
+        from app.services.stock_movements import stock_chart_data
+        Inventory.objects.create(product=self.p, store=self.a, quantity_in_stock=35, reorder_level=12)
+        data = stock_chart_data(self.p, store=self.a)
+        self.assertEqual(data['level'][-1]['y'], 35)
+        self.assertEqual(sum(data['flow']['stock_out']), -15)
+        self.assertEqual(data['reorder_level'], 12)
+
+    def test_date_range_starts_from_the_balance_at_that_moment(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from app.services.stock_movements import stock_chart_data
+        start = timezone.localdate() - timedelta(days=12)
+        data = stock_chart_data(self.p, date_from=start, date_to=timezone.localdate())
+        self.assertEqual(data['level'][0]['y'], 80)  # both purchases happened before the range
+        self.assertEqual(sum(data['flow']['stock_in']), 0)
