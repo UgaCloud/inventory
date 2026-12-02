@@ -683,6 +683,52 @@ def calculate_expiry_stats_correct(expiry_data):
 
 
 
+def _purchase_export_scope(request):
+    """
+    Date range and purchase orders for the purchase report exports, using the
+    same filters as the Purchase Report page (purchase_details), which links to
+    the exports with its current query string: daterange ("YYYY-MM-DD -
+    YYYY-MM-DD"), supplier, status and store. date_from/date_to are accepted for
+    direct links. With no valid range the exports cover all purchases, like the
+    page.
+
+    Returns (start_date, end_date, period_label, filtered_orders), where
+    filtered_orders has the supplier/status/store filters but no date filter.
+    """
+    daterange = request.GET.get('daterange', '')
+    date_from = request.GET.get('date_from')
+    date_to = request.GET.get('date_to')
+    if daterange and not (date_from and date_to):
+        parts = [p.strip() for p in daterange.split(' - ')]
+        if len(parts) == 2:
+            date_from, date_to = parts
+
+    start_date = end_date = None
+    if date_from and date_to:
+        try:
+            start_date, end_date = date.fromisoformat(date_from), date.fromisoformat(date_to)
+        except ValueError:
+            start_date = end_date = None
+
+    filtered_orders = PurchaseOrder.objects.all()
+    if request.GET.get('supplier'):
+        filtered_orders = filtered_orders.filter(supplier_id=request.GET['supplier'])
+    if request.GET.get('status'):
+        filtered_orders = filtered_orders.filter(status__iexact=request.GET['status'])
+    if request.GET.get('store'):
+        filtered_orders = filtered_orders.filter(store_id=request.GET['store'])
+
+    if start_date and end_date:
+        period_label = f"{start_date:%d %b %Y} to {end_date:%d %b %Y}"
+    else:
+        today = timezone.now().date()
+        dates = PurchaseOrder.objects.aggregate(first=Min('purchase_date'), last=Max('purchase_date'))
+        start_date = dates['first'] or today
+        end_date = max(dates['last'] or today, today)
+        period_label = 'All purchases'
+    return start_date, end_date, period_label, filtered_orders
+
+
 def export_purchase_csv(request):
     """Export comprehensive purchase report as CSV"""
     # Get filter parameters from request
@@ -697,44 +743,8 @@ def export_purchase_csv(request):
     
     writer = csv.writer(response)
     
-    # Get date range based on report_type
     today = timezone.now().date()
-    if report_type == 'monthly':
-        if period:
-            year, month = map(int, period.split('-'))
-        else:
-            year, month = today.year, today.month
-        start_date = date(year, month, 1)
-        if month == 12:
-            end_date = date(year + 1, 1, 1) - timedelta(days=1)
-        else:
-            end_date = date(year, month + 1, 1) - timedelta(days=1)
-        period_label = start_date.strftime('%B %Y')
-        
-    elif report_type == 'quarterly':
-        if period:
-            year, quarter = period.split('-Q')
-            year = int(year)
-            quarter = int(quarter)
-        else:
-            year = today.year
-            quarter = (today.month - 1) // 3 + 1
-        start_month = (quarter - 1) * 3 + 1
-        start_date = date(year, start_month, 1)
-        if start_month + 3 <= 12:
-            end_date = date(year, start_month + 3, 1) - timedelta(days=1)
-        else:
-            end_date = date(year + 1, 1, 1) - timedelta(days=1)
-        period_label = f"Q{quarter} {year}"
-        
-    else:  # yearly or custom
-        if period and len(period) == 4:
-            year = int(period)
-        else:
-            year = today.year
-        start_date = date(year, 1, 1)
-        end_date = date(year, 12, 31)
-        period_label = str(year)
+    start_date, end_date, period_label, filtered_orders = _purchase_export_scope(request)
     
     # Write header information
     writer.writerow(['PURCHASE REPORT EXPORT'])
@@ -745,7 +755,7 @@ def export_purchase_csv(request):
     writer.writerow([])
     
     # Get purchase orders for the period
-    purchase_orders = PurchaseOrder.objects.filter(
+    purchase_orders = filtered_orders.filter(
         purchase_date__range=[start_date, end_date]
     )
     
@@ -770,7 +780,7 @@ def export_purchase_csv(request):
     writer.writerow(['Supplier Name', 'Supplier Code', 'Total Purchases (UGX)', 'Orders', 'Avg Order (UGX)', 
                      'Last Order', 'Payment Terms', 'Performance Rating'])
     
-    supplier_summary = PurchaseOrder.objects.filter(
+    supplier_summary = filtered_orders.filter(
         purchase_date__range=[start_date, end_date]
     ).values(
         'supplier__name', 
@@ -820,7 +830,7 @@ def export_purchase_csv(request):
             else:
                 month_end = date(month_start.year, month_start.month + 1, 1) - timedelta(days=1)
             
-            month_orders = PurchaseOrder.objects.filter(
+            month_orders = filtered_orders.filter(
                 purchase_date__range=[month_start, month_end]
             )
             month_total = month_orders.aggregate(total=Sum('total_cost'))['total'] or Decimal('0')
@@ -851,7 +861,7 @@ def export_purchase_csv(request):
     writer.writerow(['PO Number', 'Supplier', 'Order Date', 'Due Date', 'Amount (UGX)', 
                      'Items', 'Status', 'Payment Status'])
     
-    po_details = PurchaseOrder.objects.filter(
+    po_details = filtered_orders.filter(
         purchase_date__range=[start_date, end_date]
     ).select_related('supplier').order_by('-purchase_date')[:50]
     
@@ -880,7 +890,7 @@ def export_purchase_csv(request):
     writer.writerow(['Item Code', 'Item Name', 'Category', 'Quantity Purchased', 
                      'Unit Cost (UGX)', 'Total Cost (UGX)', 'Avg Unit Cost (UGX)'])
     
-    item_analysis = PurchaseOrderItem.objects.filter(
+    item_analysis = PurchaseOrderItem.objects.filter(order__in=filtered_orders).filter(
         order__purchase_date__range=[start_date, end_date]
     ).values(
         'product__sku',
@@ -952,7 +962,7 @@ def export_purchase_csv(request):
     writer.writerow(['Store Name', 'Total Purchases (UGX)', '% of Total', 
                      'Orders', 'Avg Order (UGX)', 'Performance'])
     
-    store_performance = PurchaseOrder.objects.filter(
+    store_performance = filtered_orders.filter(
         purchase_date__range=[start_date, end_date]
     ).values(
         'store__name'
@@ -991,7 +1001,7 @@ def export_purchase_csv(request):
     writer.writerow(['Category', 'Total Purchases (UGX)', '% of Total', 
                      'Items Purchased', 'Avg Item Cost (UGX)', 'Trend'])
     
-    category_analysis = PurchaseOrderItem.objects.filter(
+    category_analysis = PurchaseOrderItem.objects.filter(order__in=filtered_orders).filter(
         order__purchase_date__range=[start_date, end_date]
     ).values(
         'product__category__name'
@@ -1656,44 +1666,8 @@ def export_purchase_excel(request):
     period = request.GET.get('period', '')
     store_id = request.GET.get('store')
     
-    # Get date range based on report_type
     today = timezone.now().date()
-    if report_type == 'monthly':
-        if period:
-            year, month = map(int, period.split('-'))
-        else:
-            year, month = today.year, today.month
-        start_date = date(year, month, 1)
-        if month == 12:
-            end_date = date(year + 1, 1, 1) - timedelta(days=1)
-        else:
-            end_date = date(year, month + 1, 1) - timedelta(days=1)
-        period_label = start_date.strftime('%B %Y')
-        
-    elif report_type == 'quarterly':
-        if period:
-            year, quarter = period.split('-Q')
-            year = int(year)
-            quarter = int(quarter)
-        else:
-            year = today.year
-            quarter = (today.month - 1) // 3 + 1
-        start_month = (quarter - 1) * 3 + 1
-        start_date = date(year, start_month, 1)
-        if start_month + 3 <= 12:
-            end_date = date(year, start_month + 3, 1) - timedelta(days=1)
-        else:
-            end_date = date(year + 1, 1, 1) - timedelta(days=1)
-        period_label = f"Q{quarter} {year}"
-        
-    else:  # yearly or custom
-        if period and len(period) == 4:
-            year = int(period)
-        else:
-            year = today.year
-        start_date = date(year, 1, 1)
-        end_date = date(year, 12, 31)
-        period_label = str(year)
+    start_date, end_date, period_label, filtered_orders = _purchase_export_scope(request)
     
     # Create Excel workbook
     wb = openpyxl.Workbook()
@@ -1721,7 +1695,7 @@ def export_purchase_excel(request):
     )
     
     # Get summary data
-    purchase_orders = PurchaseOrder.objects.filter(
+    purchase_orders = filtered_orders.filter(
         purchase_date__range=[start_date, end_date]
     )
     
@@ -1794,7 +1768,7 @@ def export_purchase_excel(request):
         cell.border = thin_border
         cell.alignment = Alignment(horizontal="center", wrap_text=True)
     
-    supplier_summary = PurchaseOrder.objects.filter(
+    supplier_summary = filtered_orders.filter(
         purchase_date__range=[start_date, end_date]
     ).values(
         'supplier__name', 
@@ -1865,7 +1839,7 @@ def export_purchase_excel(request):
         cell.fill = subheader_fill
         cell.border = thin_border
     
-    po_details = PurchaseOrder.objects.filter(
+    po_details = filtered_orders.filter(
         purchase_date__range=[start_date, end_date]
     ).select_related('supplier', 'store').order_by('-purchase_date')
     
@@ -1913,7 +1887,7 @@ def export_purchase_excel(request):
         cell.fill = subheader_fill
         cell.border = thin_border
     
-    item_analysis = PurchaseOrderItem.objects.filter(
+    item_analysis = PurchaseOrderItem.objects.filter(order__in=filtered_orders).filter(
         order__purchase_date__range=[start_date, end_date]
     ).values(
         'product__sku',
@@ -2061,7 +2035,7 @@ def export_purchase_excel(request):
         cell.fill = subheader_fill
         cell.border = thin_border
     
-    store_performance = PurchaseOrder.objects.filter(
+    store_performance = filtered_orders.filter(
         purchase_date__range=[start_date, end_date]
     ).values(
         'store__name'
