@@ -22,7 +22,7 @@ def customer_detail_view(request, pk):
     payments = customer.payments.order_by('-payment_date')
 
     form = CustomerForm(instance=customer)
-    payment_form = PaymentForm(initial={'customer': customer})
+    payment_form = PaymentForm(initial={'customer': customer, 'store': _default_payment_store(customer)})
     
     context = {
         'customer': customer,
@@ -125,6 +125,18 @@ def customer_ledger_detail_view(request, ledger_id):
 
     return render(request, 'customers/customer_ledger_detail.html', context)
 
+def _default_payment_store(customer):
+    """Where the payment goes first: the store of the oldest unpaid sale (or the only store)."""
+    from app.models.products import StoreLocation
+    from app.models.transactions import Sales
+    oldest = (Sales.objects.filter(customer=customer, is_cancelled=False).exclude(balance=0)
+              .order_by('sale_date', 'id').first())
+    if oldest:
+        return oldest.store_id
+    stores = list(StoreLocation.objects.values_list('id', flat=True)[:2])
+    return stores[0] if len(stores) == 1 else None
+
+
 @login_required
 def record_customer_payment_view(request, pk):
     customer = get_object_or_404(Customer, pk=pk)
@@ -142,10 +154,13 @@ def record_customer_payment_view(request, pk):
                 payment_method=payment_method,
                 reference=reference,
                 note=note,
+                store=form.cleaned_data['store'],
             )
             messages.success(request, 'Payment recorded and allocated to outstanding receipts.')
         else:
-            messages.error(request, 'Please correct the errors below.')
+            errors = '; '.join(f"{form.fields[f].label if f in form.fields else ''} {' '.join(e)}".strip()
+                               for f, e in form.errors.items())
+            messages.error(request, f'Payment not recorded: {errors}')
         return redirect('customer_detail', pk=customer.pk)
 
 @login_required

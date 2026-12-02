@@ -1855,3 +1855,36 @@ class CashFlowTests(DailyCashSummaryTests.__base__):
         r = self.client.get(reverse('cashflow_list'), {'payment_method': self.cash.pk})
         self.assertEqual(r.status_code, 200)
         self.assertEqual((r.context['money_in'], r.context['money_out']), (400, 0))
+
+
+class PaymentStoreTests(DailyCashSummaryTests.__base__):
+    """A customer payment is counted in the store that received it."""
+
+    setUp = DailyCashSummaryTests.setUp
+    sale = DailyCashSummaryTests.sale
+
+    def post_payment(self, **data):
+        self.client.force_login(self.admin)
+        return self.client.post(reverse('customer_add_payment', args=[self.customer.pk]),
+                                dict({'customer': self.customer.pk, 'payment_method': self.cash.pk}, **data))
+
+    def test_payment_counts_in_receiving_store_even_when_paying_another_stores_sale(self):
+        from app.services.daily_cash import compute_day
+        self.sale(0, self.cash, total=500, store=self.other, customer=self.customer)
+        self.post_payment(amount='500', store=self.store.pk)
+        self.assertEqual(compute_day(self.store, self.today).customer_payments, 500)
+        self.assertEqual(compute_day(self.other, self.today).customer_payments, 0)
+
+    def test_advance_payment_with_store_is_not_unassigned(self):
+        from app.services.daily_cash import compute_day
+        self.post_payment(amount='65000', store=self.store.pk)
+        figures = compute_day(self.store, self.today)
+        self.assertEqual((figures.customer_payments, figures.unassigned_payments), (65000, []))
+
+    def test_store_is_required_and_preselected(self):
+        from app.models.customers import Payment
+        self.post_payment(amount='100')
+        self.assertFalse(Payment.objects.exists())
+        self.sale(0, self.cash, total=500, store=self.other, customer=self.customer)
+        r = self.client.get(reverse('customer_detail', args=[self.customer.pk]))
+        self.assertEqual(r.context['payment_form'].initial['store'], self.other.pk)

@@ -10,9 +10,10 @@ rewritten whenever that record changes, so the two never drift:
   sale_cancel  - what had been paid on a sale that was later cancelled
                  (treated as refunded). Dated the day it was cancelled.
   payment      + a customer's later payment (not a sale's own payment, which
-                 is in its "sale" entry). Split over the stores of the sales
-                 it paid off; anything not allocated goes with the store that
-                 got most of it, or has no store if it paid off no sale.
+                 is in its "sale" entry), in the store that received it.
+                 Older payments have no store: they're split over the stores
+                 of the sales they paid off (anything not allocated goes with
+                 the store that got most of it), or have no store at all.
   purchase     - what was paid to the supplier on a purchase order.
   expense      - the expense amount.
   bank         deposits / withdrawals and other bank transactions, in the
@@ -96,6 +97,10 @@ def is_sale_payment(payment):
 
 def payment_store_split(payment):
     """[(store or None, amount)] for a later customer payment."""
+    if payment.store_id:
+        return [(payment.store, Decimal(payment.amount or 0))]
+    # Older payments don't say which store took them: use the stores of the
+    # sales they paid off
     allocations = list(payment.allocations.select_related('sale__store'))
     total = Decimal(payment.amount or 0)
     if not allocations:
