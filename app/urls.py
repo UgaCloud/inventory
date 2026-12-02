@@ -59,6 +59,7 @@ urlpatterns = [
     path('product_details/<int:_product_id>/', product_details_view, name = 'product_details_page'),
     path('add_product_unit_price/', add_product_unit_price_view, name = 'add_product_unit_price_page'),
     path('edit_product_unit_price/<int:pup_id>/', update_product_unit_price_view, name = 'edit_product_unit_price_page'),
+    path('delete_product_unit_price/<int:pup_id>/', delete_product_unit_price_view, name='delete_product_unit_price_page'),
     path('edit_unit_of_measure/<int:unit_id>', edit_unit_of_measure_view, name = 'edit_unit_of_measure_page'),
     path('edit_store/<int:store_id>/', edit_store_view, name = 'edit_store_page'),
     

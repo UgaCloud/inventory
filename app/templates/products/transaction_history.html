@@ -1,80 +1,90 @@
-{% load crispy_forms_tags %} {% load static %} {% block content%}
-<div
-  class="d-flex table-dropdown my-xl-auto right-content align-items-center flex-wrap row-gap-3"
->
-  <form method="get" id="store-filter-form" class="d-flex align-items-center">
-    <label for="store-select" class="me-2 mb-0">Store:</label>
-    <select
-      name="store"
-      id="store-select"
-      class="form-select"
-      onchange="this.form.submit()"
-    >
-      <option value="">All Stores</option>
-      {% for store in stores %}
-      <option
-        value="{{ store.id }}"
-        {%
-        if
-        selected_store
-        and
-        store.id=""
-        ="selected_store.id"
-        %}selected{%
-        endif
-        %}
-      >
-        {{ store.name }}
-      </option>
-      {% endfor %}
-    </select>
-  </form>
-</div>
-<div class="table-responsive">
-  <table class="table datatable">
-    <thead class="thead-light">
-      <tr>
-        <th class="no-sort">
-          <label class="checkboxs">
-            <input type="checkbox" id="select-all" />
-            <span class="checkmarks"></span>
-          </label>
-        </th>
-        <th>#</th>
-        <th>Date</th>
-        <th>Store</th>
-        <th>Transaction Type</th>
-        <th>Transaction Id</th>
-        <th>Quantity</th>
-        <th>Balance</th>
-        <th>Note</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% if stock_movements %} {% for transaction in stock_movements %}
-      <tr>
-        <td>
-          <label class="checkboxs">
-            <input type="checkbox" />
-            <span class="checkmarks"></span>
-          </label>
-        </td>
-        <td>{{forloop.counter}}</td>
-        <td>
-          <div class="d-flex align-items-center">
-            <a href="javascript:void(0);">{{transaction.timestamp}}</a>
-          </div>
-        </td>
-        <td>{{transaction.store}}</td>
-        <td>{{transaction.transaction_type}}</td>
-        <td>{{transaction.transaction_id}}</td>
-        <td>{{transaction.quantity}}</td>
-        <td>{{transaction.units_in_stock}}</td>
-        <td>{{transaction.note}}</td>
-      </tr>
-      {% endfor %} {% endif %}
-    </tbody>
-  </table>
-</div>
+{% load humanize %}
+{# Filters submit to #history so the page reopens on this tab #}
+<form method="get" action="{{ request.path }}#history" class="row g-2 align-items-end mb-3" id="history-filter-form">
+    <div class="col-sm-4 col-md-3">
+        <label for="history-store" class="form-label mb-1">Store</label>
+        <select name="store" id="history-store" class="form-select">
+            <option value="">All stores</option>
+            {% for store in stores %}
+            <option value="{{ store.id }}" {% if selected_store and store.id == selected_store.id %}selected{% endif %}>{{ store.name }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-sm-4 col-md-3">
+        <label for="history-from" class="form-label mb-1">From</label>
+        <input type="date" name="date_from" id="history-from" class="form-control" value="{{ date_from }}">
+    </div>
+    <div class="col-sm-4 col-md-3">
+        <label for="history-to" class="form-label mb-1">To</label>
+        <input type="date" name="date_to" id="history-to" class="form-control" value="{{ date_to }}">
+    </div>
+    <div class="col-md-3 d-flex gap-2">
+        <button type="submit" class="btn btn-primary">Filter</button>
+        {% if selected_store or date_from or date_to %}
+        <a href="{{ request.path }}#history" class="btn btn-outline-secondary">Clear</a>
+        {% endif %}
+    </div>
+</form>
 
-{% endblock %}
+{% if stock_movements %}
+<div class="table-responsive">
+    <table class="table" id="history-table">
+        <thead class="thead-light">
+            <tr>
+                <th>Date</th>
+                <th>Store</th>
+                <th>Type</th>
+                <th>Reference</th>
+                <th class="text-end">Change</th>
+                <th class="text-end">Balance</th>
+                <th>By</th>
+                <th>Note</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for m in stock_movements %}
+            <tr>
+                <td data-order="{{ m.timestamp|date:'U' }}" class="text-nowrap">{{ m.timestamp|date:"d M Y, H:i" }}</td>
+                <td>{{ m.store.name }}</td>
+                <td><span class="badge bg-{{ m.badge }}">{{ m.label }}</span></td>
+                <td>
+                    {% if m.reference_url %}<a href="{{ m.reference_url }}" class="text-primary">{{ m.reference }}</a>
+                    {% else %}{{ m.reference|default:"—" }}{% endif %}
+                </td>
+                <td class="text-end fw-medium {% if m.quantity > 0 %}text-success{% elif m.quantity < 0 %}text-danger{% endif %}" data-order="{{ m.quantity }}">
+                    {% if m.quantity > 0 %}+{% endif %}{{ m.quantity|intcomma }}
+                </td>
+                <td class="text-end" data-order="{{ m.units_in_stock }}">{{ m.units_in_stock|intcomma }}</td>
+                <td>{{ m.user|default:"—" }}</td>
+                <td class="text-muted">{{ m.note|default:"" }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+<p class="fs-12 text-muted mb-0">Quantities are in {{ base_unit.name|default:"base units" }}. Newest first.</p>
+{% else %}
+<div class="text-center text-muted py-5">
+    <i class="ti ti-history fs-48 d-block mb-2"></i>
+    {% if selected_store or date_from or date_to %}No stock movements match these filters.{% else %}No stock movements yet.{% endif %}
+</div>
+{% endif %}
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    if (document.getElementById('history-table') && window.jQuery && $.fn.DataTable) {
+        $('#history-table').DataTable({
+            order: [],              // keep the server's newest-first order
+            pageLength: 25,
+            autoWidth: false,
+            language: {
+                emptyTable: 'No stock movements',
+                zeroRecords: 'No matching stock movements'
+            }
+        });
+    }
+    // Picking a store applies it straight away, as before
+    var store = document.getElementById('history-store');
+    if (store) store.addEventListener('change', function () { store.form.submit(); });
+});
+</script>

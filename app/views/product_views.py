@@ -14,7 +14,8 @@ from app.forms.transaction_forms import StockAdjustmentForm
 from app.selectors.product_selectors import *
 from app.models.products import *
 
-from django.db.models import Q
+from django.db.models import Q, Sum
+from django.utils.dateparse import parse_date
 import csv
 from django.utils import timezone
 from app.models.products import Inventory
@@ -312,80 +313,91 @@ def get_product_units_json(request, product_id):
 
 @login_required
 def product_details_view(request, _product_id):
+    from app.models.products import StoreLocation
+    from app.services.stock_movements import describe_movements
 
     item = get_product_by_id(product_id=_product_id)
     product_form = ProductForm(instance=item)
-    product_unit_price_form = ProductUnitPriceForm(initial={'product':item})
+    product_unit_price_form = ProductUnitPriceForm(initial={'product': item})
+    product_unit_prices = list(item.unit_prices.select_related('unit').all())
+    inventories = list(item.inventories.select_related('store', 'store__branch').all())
+
+    # "Add to a Store": the product is this one, and only stores that don't
+    # hold it yet are offered
+    from django.forms import HiddenInput
     inventory_form = InventoryForm(initial={'product': item})
-    product_unit_prices = item.unit_prices.all()
-    inventories = item.inventories.all()
+    inventory_form.fields['product'].widget = HiddenInput()
+    inventory_form.fields['store'].queryset = StoreLocation.objects.filter(is_active=True).exclude(
+        id__in=[inv.store_id for inv in inventories])
+    base_unit = next((up.unit for up in product_unit_prices if up.conversion_factor == 1), None)
 
-    # Store filter
-    from app.models.products import StoreLocation
+    # Price per base unit, so Retail / Wholesale and big / small units compare
+    for up in product_unit_prices:
+        up.is_base = up.conversion_factor == 1
+        up.base_unit_price = (up.price / up.conversion_factor) if up.conversion_factor else None
+
+    # Transaction History filters: store and date range
     stores = StoreLocation.objects.filter(is_active=True)
-    selected_store_id = request.GET.get('store')
     selected_store = None
-    if selected_store_id:
-        try:
-            selected_store = StoreLocation.objects.get(id=selected_store_id)
-        except StoreLocation.DoesNotExist:
-            selected_store = None
+    if request.GET.get('store'):
+        selected_store = StoreLocation.objects.filter(id=request.GET['store']).first()
+    date_from = parse_date(request.GET.get('date_from') or '') if request.GET.get('date_from') else None
+    date_to = parse_date(request.GET.get('date_to') or '') if request.GET.get('date_to') else None
 
+    stock_movements = item.stock_movements.select_related('store').order_by('-timestamp', '-id')
     if selected_store:
-        stock_movements = item.stock_movements.filter(store=selected_store)
-    else:
-        stock_movements = item.stock_movements.all()
+        stock_movements = stock_movements.filter(store=selected_store)
+    if date_from:
+        stock_movements = stock_movements.filter(timestamp__date__gte=date_from)
+    if date_to:
+        stock_movements = stock_movements.filter(timestamp__date__lte=date_to)
+    stock_movements = describe_movements(stock_movements)
 
-    units = get_all_units_of_measurement()
-    
-    # Debug: Check for inventory records with missing store IDs
-    for inventory in inventories:
-        if not inventory.store or not inventory.store.id:
-            print(f"Warning: Inventory {inventory.id} has missing store information")
-    
-    # NEW: Calculate real-time stock data for each inventory
+    # Committed stock (in pending / in-transit transfers) per store, one query
+    committed_by_store = dict(
+        StockTransferItem.objects.filter(
+            product=item, stock_transfer__status__in=['pending', 'in_transit']
+        ).values_list('stock_transfer__from_store').annotate(committed=Sum('base_quantity'))
+    )
     inventory_data = []
     for inventory in inventories:
-        # Calculate committed stock for this store
-        committed_stock = StockTransferItem.objects.filter(
-            product=item,
-            stock_transfer__from_store=inventory.store,
-            stock_transfer__status__in=['pending', 'in_transit']
-        ).aggregate(committed=Sum('base_quantity'))['committed'] or 0
-        
-        
-        # available_stock = inventory.quantity_in_stock
+        committed_stock = committed_by_store.get(inventory.store_id, 0) or 0
         available_stock = max(0, inventory.quantity_in_stock - committed_stock)
-        
         inventory_data.append({
             'inventory': inventory,
             'committed_stock': committed_stock,
             'available_stock': available_stock,
-            'status': 'out_of_stock' if available_stock == 0 else 
-                     'low_stock' if available_stock <= (inventory.reorder_level or 0) else 
+            'status': 'out_of_stock' if available_stock == 0 else
+                     'low_stock' if available_stock <= (inventory.reorder_level or 0) else
                      'in_stock'
         })
-
-    stock_adjustment_form = StockAdjustmentForm(initial={'product': item})
 
     context = {
         'product_form': product_form,
         'product_unit_price_form': product_unit_price_form,
         'inventory_form': inventory_form,
         'product': item,
+        'base_unit': base_unit,
         'unit_prices': product_unit_prices,
-        'inventories': inventory_data,  # Updated to include real-time data
+        'inventories': inventory_data,
         'stock_movements': stock_movements,
-        'units': units,
-        'stock_adjustment_form': stock_adjustment_form,
-        'units': units,
+        'units': get_all_units_of_measurement(),
         'total_physical_stock': sum(inv.quantity_in_stock for inv in inventories),
         'total_committed_stock': sum(data['committed_stock'] for data in inventory_data),
         'total_available_stock': sum(data['available_stock'] for data in inventory_data),
+        'stores_with_stock': sum(1 for inv in inventories if inv.quantity_in_stock > 0),
+        'low_stock_stores': sum(1 for data in inventory_data if data['status'] != 'in_stock'),
         'stores': stores,
         'selected_store': selected_store,
+        'date_from': request.GET.get('date_from', ''),
+        'date_to': request.GET.get('date_to', ''),
     }
     return render(request, 'products/product_details.html', context)
+
+
+def _product_tab_redirect(product_id, tab):
+    """Back to the product details page, on the tab the change was made from."""
+    return redirect(reverse('product_details_page', args=[product_id]) + f'#{tab}')
 
 @login_required
 def add_product_unit_price_view(request):
@@ -394,11 +406,10 @@ def add_product_unit_price_view(request):
         if form.is_valid():
             form.save()
             messages.success(request, 'Product unit price added successfully.')
-            return redirect(product_details_view, request.POST.get('product'))
+            return _product_tab_redirect(request.POST.get('product'), 'prices')
         else:
             messages.error(request, form.errors)
-            
-            return redirect(product_details_view, request.POST.get('product'))
+            return _product_tab_redirect(request.POST.get('product'), 'prices')
     else:
         pass
 
@@ -418,7 +429,7 @@ def update_product_unit_price_view(request, pup_id):
         if form.is_valid():
             form.save()
             messages.success(request, 'Product unit price updated successfully.')
-            return redirect(product_details_view, pup.product.id)
+            return _product_tab_redirect(pup.product.id, 'prices')
         else:
             # Format errors for display
             error_messages = []
@@ -426,24 +437,50 @@ def update_product_unit_price_view(request, pup_id):
                 for error in errors:
                     error_messages.append(f"{field}: {error}")
             messages.error(request, ' | '.join(error_messages))
-            return redirect(product_details_view, pup.product.id)
+            return _product_tab_redirect(pup.product.id, 'prices')
     else:
         # Handle GET requests - redirect to product details page
         # Or render an edit form if you have one
         return redirect(product_details_view, pup.product.id)
 
 @login_required
+@require_POST
+def delete_product_unit_price_view(request, pup_id):
+    pup = get_object_or_404(ProductUnitPrice, id=pup_id)
+    product_id = pup.product_id
+    other_base_rows = ProductUnitPrice.objects.filter(
+        product_id=product_id, conversion_factor=1
+    ).exclude(pk=pup.pk).exists()
+    if pup.conversion_factor == 1 and not other_base_rows and pup.product.unit_prices.count() > 1:
+        messages.error(
+            request,
+            f'"{pup.unit.name}" is the base unit (conversion factor 1) that the other units are counted in. '
+            'Delete the other units first, or give another unit a conversion factor of 1.'
+        )
+    else:
+        pup.delete()
+        messages.success(request, f'Unit "{pup.unit.name}" removed.')
+    return _product_tab_redirect(product_id, 'prices')
+
+
+@login_required
 def add_inventory_view(request):
+    product_id = request.POST.get('product')
     if request.method == 'POST':
         form = InventoryForm(request.POST)
-
         if form.is_valid():
             from app.services.batches import add_stock_batch
             inventory = form.save()
             # Opening stock needs a batch so batch totals match stock
             add_stock_batch(inventory.product, inventory.store, inventory.quantity_in_stock)
-  
-    return redirect(product_details_view, request.POST.get('product'))
+            messages.success(request, f'Inventory added for {inventory.store.name}.')
+        else:
+            errors = [f"{field}: {err}" if field != '__all__' else err
+                      for field, errs in form.errors.items() for err in errs]
+            messages.error(request, ' | '.join(errors))
+    if not product_id:
+        return redirect('products_page')
+    return _product_tab_redirect(product_id, 'inventory')
 
 @login_required
 def store_view(request):

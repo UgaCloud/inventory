@@ -1470,3 +1470,67 @@ class InventoryBatchSyncTests(TestCase):
         out = StringIO()
         call_command('reconcile_inventory_batches', stdout=out)
         self.assertIn('Adjusted 0 of 2', out.getvalue())             # idempotent
+
+
+class ProductDetailsPageTests(TestCase):
+    """Product details page: readable history, filters, unit-price delete, tab redirects."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser('pd', 'pd@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.carton = UnitOfMeasure.objects.create(name='Carton', abbreviation='ctn')
+        self.p = Product.objects.create(name='Sugar')
+        self.base = ProductUnitPrice.objects.create(product=self.p, unit=self.piece, conversion_factor=1, price=100)
+        self.big = ProductUnitPrice.objects.create(product=self.p, unit=self.carton, conversion_factor=10, price=900)
+        self.a = StoreLocation.objects.create(name='Alpha')
+        self.b = StoreLocation.objects.create(name='Beta')
+        Inventory.objects.create(product=self.p, store=self.a, quantity_in_stock=100)
+        InventoryBatch.objects.create(product=self.p, store=self.a, quantity=100, remaining_quantity=100, unit_cost=50)
+        self.url = reverse('product_details_page', args=[self.p.pk])
+
+    def test_history_labels_sale_with_receipt_link(self):
+        sale = Sales.objects.create(store=self.a, recorded_by=self.user, total_amount=900, balance=900)
+        SalesItem.objects.create(order=sale, product=self.p, unit=self.carton, quantity=1, sale_price=900)
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 200)
+        movements = r.context['stock_movements']
+        sale_row = next(m for m in movements if m.transaction_id == sale.pk and m.quantity < 0)
+        self.assertEqual(sale_row.label, 'Sale')
+        self.assertEqual(sale_row.reference, sale.receipt_no)
+        self.assertEqual(sale_row.reference_url, reverse('sales_detail', args=[sale.pk]))
+        self.assertEqual(movements[0].pk, max(m.pk for m in movements))  # newest first
+        self.assertEqual(r.context['base_unit'], self.piece)
+        self.assertEqual(r.context['total_physical_stock'], 90)
+
+    def test_history_store_filter_keeps_selection(self):
+        r = self.client.get(self.url, {'store': self.b.pk})
+        self.assertEqual(r.context['selected_store'], self.b)
+        self.assertEqual(r.context['stock_movements'], [])
+        self.assertContains(r, f'<option value="{self.b.pk}" selected>')
+
+    def test_bad_date_filter_is_ignored(self):
+        self.assertEqual(self.client.get(self.url, {'date_from': 'nope'}).status_code, 200)
+
+    def test_delete_unit_price(self):
+        r = self.client.post(reverse('delete_product_unit_price_page', args=[self.big.pk]))
+        self.assertRedirects(r, self.url + '#prices', fetch_redirect_response=False)
+        self.assertFalse(ProductUnitPrice.objects.filter(pk=self.big.pk).exists())
+
+    def test_cannot_delete_base_unit_while_other_units_use_it(self):
+        self.client.post(reverse('delete_product_unit_price_page', args=[self.base.pk]))
+        self.assertTrue(ProductUnitPrice.objects.filter(pk=self.base.pk).exists())
+
+    def test_delete_unit_price_needs_post(self):
+        r = self.client.get(reverse('delete_product_unit_price_page', args=[self.big.pk]))
+        self.assertEqual(r.status_code, 405)
+
+    def test_add_inventory_returns_to_inventory_tab(self):
+        r = self.client.post(reverse('add_inventory_page'), {
+            'product': self.p.pk, 'store': self.b.pk, 'quantity_in_stock': 5, 'reorder_level': 1})
+        self.assertRedirects(r, self.url + '#inventory', fetch_redirect_response=False)
+        self.assertEqual(Inventory.objects.get(product=self.p, store=self.b).quantity_in_stock, 5)
+
+    def test_add_inventory_only_offers_stores_without_this_product(self):
+        stores = list(self.client.get(self.url).context['inventory_form'].fields['store'].queryset)
+        self.assertEqual(stores, [self.b])
