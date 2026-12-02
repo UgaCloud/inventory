@@ -619,87 +619,26 @@ def product_autocomplete(request):
     return JsonResponse({'results': results})
 
 @login_required
+@require_POST
 def bulk_add_product_unit_prices_view(request):
-    """
-    Bulk upload product unit prices via CSV.
-    Expected CSV columns (case-insensitive):
-      - product_sku OR product (sku or exact product name)
-      - unit (unit of measure name)
-      - conversion_factor (optional, defaults to 1.0)
-      - price (required)
-      - price_level (optional: Retail or Wholesale, defaults to Retail)
+    """Bulk upload of unit prices from a CSV (see app/services/unit_price_import.py)."""
+    from app.services.unit_price_import import import_unit_prices
 
-    Creates ProductUnitPrice records when product and unit are found. Skips rows with missing/invalid data.
-    """
-    if request.method == 'POST' and request.FILES.get('csv_file'):
-        csv_file = request.FILES['csv_file']
-        decoded_file = csv_file.read().decode('utf-8').splitlines()
-        reader = csv.DictReader(decoded_file)
-        created, errors = 0, []
-        for row in reader:
-            # helper to fetch case-insensitive keys
-            def get_row_val(keys):
-                for k in keys:
-                    val = row.get(k)
-                    if val is not None:
-                        return val.strip()
-                return None
+    product = Product.objects.filter(pk=request.POST.get('product') or None).first()
+    back = _product_tab_redirect(product.pk, 'prices') if product else redirect(manage_product_view)
+    upload = request.FILES.get('csv_file')
+    if not upload:
+        messages.error(request, 'Choose a CSV file to upload.')
+        return back
 
-            product_key = get_row_val(['product_sku', 'sku', 'product'])
-            unit_name = get_row_val(['unit', 'unit_name'])
-            conv_raw = get_row_val(['conversion_factor', 'conversion'])
-            price_raw = get_row_val(['price', 'unit_price'])
-            level_raw = (get_row_val(['price_level', 'level']) or 'RETAIL').upper()
-
-            # Resolve product
-            product = None
-            if product_key:
-                product = Product.objects.filter(sku__iexact=product_key).first()
-                if not product:
-                    product = Product.objects.filter(name__iexact=product_key).first()
-
-            # Resolve unit
-            unit = None
-            if unit_name:
-                unit = UnitOfMeasure.objects.filter(name__iexact=unit_name).first()
-
-            # Parse numeric values
-            try:
-                conversion_factor = float(conv_raw) if conv_raw not in (None, '') else 1.0
-            except Exception:
-                conversion_factor = 1.0
-
-            try:
-                price = int(float(price_raw)) if price_raw not in (None, '') else None
-            except Exception:
-                price = None
-            
-            if not product or not unit or price is None:
-                errors.append({'row': row, 'reason': 'missing product/unit/price'})
-                continue
-            if level_raw not in (ProductUnitPrice.RETAIL, ProductUnitPrice.WHOLESALE):
-                errors.append({'row': row, 'reason': 'price_level must be Retail or Wholesale'})
-                continue
-
-            # Create or update ProductUnitPrice
-            try:
-                pup, created_flag = ProductUnitPrice.objects.update_or_create(
-                    product=product,
-                    unit=unit,
-                    price_level=level_raw,
-                    defaults={'conversion_factor': conversion_factor, 'price': price}
-                )
-                if created_flag:
-                    created += 1
-            except Exception as e:
-                errors.append({'row': row, 'reason': str(e)})
-                continue
-
-        if errors:
-            messages.warning(request, f"Some rows were skipped: {len(errors)}. See server logs for details.")
-            messages.warning(request, errors)
-        messages.success(request, f"Bulk upload finished — created/updated: {created}.")
-        return redirect(manage_product_view)
+    result = import_unit_prices(upload.read(), default_product=product)
+    if result.ok:
+        messages.success(request, f'Unit prices imported: {result.created} added, {result.updated} updated.')
+    else:
+        shown = '; '.join(f'line {line}: {msg}' for line, msg in result.errors[:8])
+        more = f' (and {len(result.errors) - 8} more)' if len(result.errors) > 8 else ''
+        messages.error(request, f'Nothing was imported. Fix these rows and upload again: {shown}{more}.')
+    return back
 
 
 @login_required
@@ -709,8 +648,10 @@ def download_product_unit_price_template_view(request):
     response['Content-Disposition'] = 'attachment; filename="product_unit_price_template.csv"'
     writer = csv.writer(response)
     writer.writerow(['product_sku', 'unit', 'conversion_factor', 'price', 'price_level'])
-    writer.writerow(['PRD-0001', 'Kilogram', '1.0', '3500', 'Retail'])
-    writer.writerow(['PRD-0001', 'Kilogram', '1.0', '3200', 'Wholesale'])
+    writer.writerow(['PRD-0001', 'Piece', '1', '3500', 'Retail'])
+    writer.writerow(['PRD-0001', 'Piece', '1', '3200', 'Wholesale'])
+    writer.writerow(['PRD-0001', 'Carton', '24', '80000', 'Retail'])
+    writer.writerow(['PRD-0001', 'Carton', '24', '76000', 'Wholesale'])
     return response
 
 @login_required

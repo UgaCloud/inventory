@@ -212,7 +212,7 @@
                     <div class="modal-header">
                         <div class="page-title">
                             <h4>Bulk Upload Product Unit Prices (CSV)</h4>
-                            <small class="text-muted d-block">Columns: product_sku|sku|product, unit, conversion_factor, price</small>
+                            <small class="text-muted d-block">Columns: product_sku (optional here), unit, conversion_factor, price, price_level (Retail or Wholesale)</small>
                         </div>
                         <button type="button" class="close" data-bs-dismiss="modal" aria-label="Close">
                             <span aria-hidden="true">&times;</span>
@@ -221,12 +221,18 @@
                     <div class="modal-body">
                         <form method="post" action="{% url 'bulk_add_product_unit_prices' %}" enctype="multipart/form-data">
                             {% csrf_token %}
+                            <input type="hidden" name="product" value="{{ product.id }}">
                             <div class="mb-3">
                                 <label for="csv-file" class="form-label">CSV file</label>
                                 <input class="form-control" type="file" id="csv-file" name="csv_file" accept=".csv" required>
                             </div>
+                            <ul class="fs-13 text-muted ps-3 mb-2">
+                                <li>Rows without a product are added to <strong>{{ product.name }}</strong>.</li>
+                                <li>One row per unit and price level; a blank level means Retail.</li>
+                                <li>Existing prices are updated. If any row has a problem, nothing is imported.</li>
+                            </ul>
                             <div class="mb-2">
-                                <a href="{% url 'download_product_unit_price_template' %}" class="btn btn-sm btn-link">Download example template</a>
+                                <a href="{% url 'download_product_unit_price_template' %}" class="btn btn-sm btn-link px-0">Download example template</a>
                             </div>
                             <div class="modal-footer">
                                 <button type="button" class="btn me-2 btn-secondary" data-bs-dismiss="modal">Cancel</button>

@@ -228,6 +228,30 @@ class ProductUnitPrice(models.Model):
         # so .first() on a product/unit/base-unit query returns the Retail row
         ordering = ['conversion_factor', 'price_level']
 
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        errors = {}
+        if self.conversion_factor is not None and self.conversion_factor < 1:
+            errors['conversion_factor'] = 'The conversion factor must be 1 or more (1 = the base unit).'
+        if self.price is not None and self.price < 0:
+            errors['price'] = 'The price cannot be negative.'
+        if self.product_id and self.unit_id and self.conversion_factor is not None and 'conversion_factor' not in errors:
+            others = ProductUnitPrice.objects.filter(product_id=self.product_id).exclude(pk=self.pk)
+            # Both price levels of a unit convert the same way
+            sibling = self.conversion_factor_conflict()
+            if sibling:
+                errors['conversion_factor'] = (
+                    f'The {sibling.get_price_level_display()} price of {self.unit.name} uses a conversion factor of '
+                    f'{sibling.conversion_factor:.0f}. Retail and Wholesale prices of a unit must use the same '
+                    'conversion factor.')
+            elif self.conversion_factor == 1:
+                base = others.filter(conversion_factor=1).exclude(unit_id=self.unit_id).select_related('unit').first()
+                if base:
+                    errors['conversion_factor'] = (
+                        f'{base.unit} is already the base unit (conversion factor 1) of this product.')
+        if errors:
+            raise ValidationError(errors)
+
     def __str__(self):
         level = f", {self.get_price_level_display()}" if self.price_level != self.RETAIL else ""
         return f"{self.product.name} - {self.unit.name} ({self.price}/-{level})"
@@ -264,15 +288,6 @@ class ProductUnitPrice(models.Model):
         return (ProductUnitPrice.objects.filter(product_id=self.product_id, unit_id=self.unit_id)
                 .exclude(pk=self.pk).exclude(conversion_factor=self.conversion_factor).first())
 
-    def clean(self):
-        super().clean()
-        other = self.conversion_factor_conflict()
-        if other:
-            raise ValidationError({'conversion_factor': (
-                f"The {other.get_price_level_display()} price of {self.unit.name} uses a conversion factor of "
-                f"{other.conversion_factor}. Retail and Wholesale prices of a unit must use the same conversion factor."
-            )})
-    
     # def clean(self):
     #     if self.conversion_factor <= 0:
     #         raise ValidationError("Conversion factor must be positive")

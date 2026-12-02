@@ -1945,3 +1945,77 @@ class ExpensePageTests(DailyCashSummaryTests.__base__):
         for form_id in ('delete-category-form', 'category-form'):
             block = re.search(r'<form[^>]*id="%s".*?</form>' % form_id, html, re.S).group(0)
             self.assertIn('type="submit"', block)
+
+
+class UnitPriceImportTests(TestCase):
+    """Bulk upload of unit prices, with Retail / Wholesale levels."""
+
+    def setUp(self):
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.carton = UnitOfMeasure.objects.create(name='Carton', abbreviation='ctn')
+        self.p = Product.objects.create(name='Sugar', sku='SUG-1')
+        ProductUnitPrice.objects.create(product=self.p, unit=self.piece, conversion_factor=1, price=100)
+
+    def run_import(self, text, default_product=None):
+        from app.services.unit_price_import import import_unit_prices
+        return import_unit_prices(text.encode('utf-8'), default_product=default_product)
+
+    def prices(self):
+        return sorted((r.unit.name, r.price_level, int(r.conversion_factor), int(r.price))
+                      for r in ProductUnitPrice.objects.filter(product=self.p))
+
+    def test_excel_csv_with_bom_and_spaced_headers_keeps_levels_apart(self):
+        r = self.run_import('﻿Product SKU,Unit,Conversion Factor,Price,Price Level\n'
+                            'SUG-1,piece,1,90,Wholesale\n'
+                            'sug-1,Carton,10,950,\n'
+                            'Sugar,Carton,10,"900",WHOLESALE\n')
+        self.assertTrue(r.ok, r.errors)
+        self.assertEqual((r.created, r.updated), (3, 0))
+        self.assertEqual(self.prices(), [('Carton', 'RETAIL', 10, 950), ('Carton', 'WHOLESALE', 10, 900),
+                                         ('Piece', 'RETAIL', 1, 100), ('Piece', 'WHOLESALE', 1, 90)])
+
+    def test_any_bad_row_imports_nothing_and_lines_are_reported(self):
+        r = self.run_import('product_sku,unit,price,price_level\n'
+                            'SUG-1,Piece,120,Retail\n'
+                            'NOPE,Piece,1,Retail\n'
+                            'SUG-1,Box,1,Retail\n'
+                            'SUG-1,Piece,5,Special\n'
+                            'SUG-1,Piece,2.5,Wholesale\n'
+                            'SUG-1,Piece,130,retail\n')
+        self.assertEqual([line for line, _ in r.errors], [3, 4, 5, 6, 7])
+        self.assertIn('also on line 2', r.errors[-1][1])
+        self.assertEqual(self.prices(), [('Piece', 'RETAIL', 1, 100)])   # unchanged
+
+    def test_rules_shared_with_add_unit_form(self):
+        r = self.run_import('product,unit,conversion_factor,price\nSugar,Carton,1,500\n')
+        self.assertIn('already the base unit', r.errors[0][1])
+        ProductUnitPrice.objects.create(product=self.p, unit=self.carton, conversion_factor=10, price=900)
+        from app.forms.product_forms import ProductUnitPriceForm
+        form = ProductUnitPriceForm({'product': self.p.pk, 'unit': self.carton.pk, 'conversion_factor': 12,
+                                     'price': 850, 'price_level': 'WHOLESALE'})
+        self.assertFalse(form.is_valid())
+        self.assertIn('same conversion factor', str(form.errors))
+
+    def test_changing_a_units_factor_moves_both_levels(self):
+        ProductUnitPrice.objects.create(product=self.p, unit=self.carton, conversion_factor=10, price=900)
+        ProductUnitPrice.objects.create(product=self.p, unit=self.carton, conversion_factor=10, price=850,
+                                        price_level='WHOLESALE')
+        r = self.run_import('product,unit,conversion_factor,price\nSugar,Carton,12,1100\n')
+        self.assertTrue(r.ok, r.errors)
+        self.assertIn(('Carton', 'WHOLESALE', 12, 850), self.prices())
+
+    def test_upload_from_product_page_uses_that_product(self):
+        user = User.objects.create_superuser('pp', 'pp@example.com', 'pw')
+        self.client.force_login(user)
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        f = SimpleUploadedFile('p.csv', b'unit,conversion_factor,price,price_level\nCarton,10,800,Wholesale\n')
+        r = self.client.post(reverse('bulk_add_product_unit_prices'), {'product': self.p.pk, 'csv_file': f})
+        self.assertRedirects(r, reverse('product_details_page', args=[self.p.pk]) + '#prices',
+                             fetch_redirect_response=False)
+        self.assertIn(('Carton', 'WHOLESALE', 10, 800), self.prices())
+        self.assertEqual(self.client.get(reverse('bulk_add_product_unit_prices')).status_code, 405)
+
+    def test_missing_columns(self):
+        r = self.run_import('sku,unit\nSUG-1,Piece\n')
+        self.assertEqual(r.errors[0][0], 1)
+        self.assertIn('price', r.errors[0][1])
