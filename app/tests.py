@@ -2098,6 +2098,62 @@ class CompatibilityTests(TestCase):
         self.client.post(reverse('compatibility_type_delete', args=[self.vehicle.pk]))
         self.assertFalse(CompatibilityValue.objects.exists())
 
+    def test_added_sale_row_keeps_quotes_inside_the_fits_attribute(self):
+        """The JS row template must not let a " in a value close data-fits."""
+        from app.models.products import CompatibilityType, CompatibilityValue
+        pipe = CompatibilityType.objects.create(name='Pipe size')
+        half = CompatibilityValue.objects.create(type=pipe, name='1/2"')
+        Product.objects.create(name='PVC Elbow 1/2"', sku='PVC-1').compatible_with.add(half)
+        html = self.client.get(reverse('record_sale')).content.decode()
+        template = html[html.index('const emptyRowTemplate'):]
+        template = template[:template.index('</select>')]
+        # In the JS source the quote is &quot; escaped for JS (&quot;),
+        # which the template literal turns back into &quot; inside the attribute
+        self.assertIn('data-fits="1/2\\u0026quot\\u003B"', template)
+        self.assertNotIn('\\u0022', template)
+
+    def test_product_upload_rejects_a_new_product_repeated_in_the_file(self):
+        from app.services.product_import import import_products
+        r = import_products(b'name,compatible_with\nOil Filter,Vehicle: Bajaj Boxer\n'
+                            b'Engine Oil,\noil filter,Vehicle: TVS Star\n')
+        self.assertEqual(r.errors, [(4, 'Oil filter is also on line 2')])
+        self.assertFalse(Product.objects.filter(name='Oil Filter').exists())
+
+    def test_product_upload_rejects_an_existing_product_repeated_by_sku_and_name(self):
+        from app.services.product_import import import_products
+        r = import_products(b'name,sku,brand\nBrake Shoe,,Bosch\n,bs-1,Denso\n')
+        self.assertEqual([line for line, _ in r.errors], [3])
+        self.shoe.refresh_from_db()
+        self.assertFalse(self.shoe.brand)
+
+    def test_product_upload_rejects_names_too_long_instead_of_cutting_them(self):
+        from app.models.products import CompatibilityValue
+        from app.services.product_import import import_products
+        long_value = 'X' * 121
+        r = import_products(f'name,fits\nChain,Vehicle: {long_value}\n'.encode())
+        self.assertEqual(len(r.errors), 1)
+        self.assertIn('too long', r.errors[0][1])
+        r = import_products(f'name,fits\nChain,{"T" * 61}: Boxer\n'.encode())
+        self.assertIn('too long', r.errors[0][1])
+        # Exactly at the limit works, and a second upload reuses the value
+        ok_value = 'Y' * 120
+        for _ in range(2):
+            r = import_products(f'name,fits\nChain,Vehicle: {ok_value}\n'.encode())
+            self.assertTrue(r.ok, r.errors)
+        self.assertEqual(CompatibilityValue.objects.filter(name=ok_value).count(), 1)
+
+    def test_product_upload_unknown_sku_does_not_update_a_product_by_name(self):
+        from app.services.product_import import import_products
+        r = import_products(b'name,sku,brand\nBrake Shoe,BS-NEW,Denso\n')
+        self.assertEqual(len(r.errors), 1)
+        self.assertIn('already exists with SKU "BS-1"', r.errors[0][1])
+        self.shoe.refresh_from_db()
+        self.assertEqual((self.shoe.sku, self.shoe.brand or ''), ('BS-1', ''))
+        # An unknown SKU with a new name adds the product with that SKU
+        r = import_products(b'name,sku\nClutch Cable,CC-9\n')
+        self.assertTrue(r.ok, r.errors)
+        self.assertTrue(Product.objects.filter(name='Clutch Cable', sku='CC-9').exists())
+
     def test_details_page_shows_fits(self):
         r = self.client.get(reverse('product_details_page', args=[self.shoe.pk]))
         self.assertEqual(r.context['fits_groups'][0][0], 'Vehicle')

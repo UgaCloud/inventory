@@ -1147,7 +1147,7 @@
                     <select name="items-${index}-product" class="form-control select2 product-select" id="id_items-${index}-product" style="width: 100%;">
                         <option value="">Select Product</option>
                         {% for product in products %}
-                        <option value="{{ product.id }}" data-fits="{% for v in product.fits %}{{ v.name|escapejs }}{% if not forloop.last %}, {% endif %}{% endfor %}">{{ product.name|escapejs }} ({{ product.sku }})</option>
+                        <option value="{{ product.id }}" data-fits="{% for v in product.fits %}{{ v.name|force_escape|escapejs }}{% if not forloop.last %}, {% endif %}{% endfor %}">{{ product.name|force_escape|escapejs }} ({{ product.sku|force_escape|escapejs }})</option>
                         {% endfor %}
                     </select>
                     <input type="hidden" name="items-${index}-id" id="id_items-${index}-id">

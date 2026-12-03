@@ -3,8 +3,10 @@ Bulk product upload from a CSV file.
 
 Columns (header names ignore case, spaces and dashes):
   name                    required for new products
-  sku                     optional; matches an existing product (else the
-                          exact name does); generated for new products
+  sku                     optional; matches an existing product by SKU, or
+                          adds a new one with it (an error if another product
+                          already has that name). Without a SKU the name
+                          matches; new products get a generated SKU
   brand, description, barcode
   category                must be an existing category name
   is_active               true/false, yes/no, 1/0 (blank = active)
@@ -64,10 +66,25 @@ def import_products(data):
     with transaction.atomic():
         for line, row in rows:
             try:
+                # Repeated in this file? Checked by name before looking the
+                # product up, since an earlier line may just have created it.
+                name_key = ('name', row['name'].lower()) if row['name'] else None
+                if name_key in seen:
+                    raise ValueError(f'{row["name"]} is also on line {seen[name_key]}')
+
                 product = None
                 if row['sku']:
                     product = Product.objects.filter(sku__iexact=row['sku']).first()
-                if product is None and row['name']:
+                    if product is None and row['name']:
+                        # A SKU that matches nothing never falls back to the
+                        # name: that would update a different product and
+                        # silently drop the SKU in the file
+                        other = Product.objects.filter(name__iexact=row['name']).first()
+                        if other is not None:
+                            raise ValueError(f'no product with SKU "{row["sku"]}", but "{other.name}" '
+                                             f'already exists with SKU "{other.sku}"; use that SKU to '
+                                             f'update it, or give the new product a different name')
+                elif row['name']:
                     product = Product.objects.filter(name__iexact=row['name']).first()
                 is_new = product is None
                 if is_new:
@@ -75,10 +92,9 @@ def import_products(data):
                         raise ValueError(f'no product with SKU "{row["sku"]}"; give a name to add it')
                     product = Product(name=row['name'], sku=row['sku'] or '')
 
-                key = product.pk or row['name'].lower()
-                if key in seen:
-                    raise ValueError(f'{product.name} is also on line {seen[key]}')
-                seen[key] = line
+                pk_key = ('pk', product.pk) if product.pk else None
+                if pk_key in seen:
+                    raise ValueError(f'{product.name} is also on line {seen[pk_key]}')
 
                 if not is_new and row['name']:
                     product.name = row['name']
@@ -102,6 +118,10 @@ def import_products(data):
 
                 product.full_clean(exclude=['sku'] if is_new and not product.sku else None)
                 product.save()
+                # Remember both ways in: by name and by the saved product
+                for key in (name_key, ('name', product.name.lower()), ('pk', product.pk)):
+                    if key:
+                        seen.setdefault(key, line)
                 if values:
                     product.compatible_with.add(*values)
                 result.new_values += [v for v in new_values if v not in result.new_values]

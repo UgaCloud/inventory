@@ -7,6 +7,9 @@ A value without "Type:" is allowed when the business has exactly one type.
 """
 from django.db.models import Prefetch
 
+# Model field lengths (CompatibilityType.name, CompatibilityValue.name)
+TYPE_MAX, VALUE_MAX = 60, 120
+
 
 def enabled():
     """The feature shows up once a business has set up at least one type."""
@@ -61,16 +64,22 @@ def parse(text, create=False):
         if not type_name or not value_name:
             errors.append(f'"{part}" needs both a type and a value')
             continue
+        if len(type_name) > TYPE_MAX:
+            errors.append(f'type "{type_name[:20]}..." is too long (at most {TYPE_MAX} characters)')
+            continue
+        if len(value_name) > VALUE_MAX:
+            errors.append(f'"{value_name[:20]}..." is too long (at most {VALUE_MAX} characters)')
+            continue
 
         ctype = CompatibilityType.objects.filter(name__iexact=type_name).first()
         if ctype is None and create:
-            ctype = CompatibilityType.objects.create(name=type_name[:60])
+            ctype = CompatibilityType.objects.create(name=type_name)
         if ctype is None:
             errors.append(f'unknown type "{type_name}"')
             continue
         value = CompatibilityValue.objects.filter(type=ctype, name__iexact=value_name).first()
         if value is None and create:
-            value = CompatibilityValue.objects.create(type=ctype, name=value_name[:120])
+            value = CompatibilityValue.objects.create(type=ctype, name=value_name)
             created.append(f'{ctype.name}: {value.name}')
         if value is None:
             errors.append(f'unknown {ctype.name} "{value_name}"')
