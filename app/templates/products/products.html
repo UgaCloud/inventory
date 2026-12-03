@@ -233,10 +233,9 @@
                                     <span class="checkmarks"></span>
                                 </label>
                             </th>
-                            <th>SKU</th>
-                            <th>Product Name</th>
-                            <th>Category</th>
-                            <th>Brand</th>
+                            <th>Product / SKU</th>
+                            <th>Category / Brand</th>
+                            {% if compatibility_groups %}<th>Fits</th>{% endif %}
                             <th>Available Stock</th>
                             <th>Base Price (Unit)</th>
                             <th>Status</th>
@@ -621,6 +620,27 @@ function displayCurrentPage() {
         `Showing ${startIndex} to ${endIndex} of ${filteredProducts.length} products`;
 }
 
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text == null ? '' : String(text);
+    return div.innerHTML.replace(/"/g, '&quot;');
+}
+
+// Fits column: the first few values as badges, the rest behind "+N more"
+// (hover lists everything, with its type)
+const FITS_SHOWN = 3;
+function fitsDisplay(product) {
+    const fits = product.fits_list || [];
+    if (!fits.length) return '<span class="text-muted">-</span>';
+    const badge = ([type, name]) =>
+        `<span class="badge bg-light text-dark border fw-normal fs-11 me-1 mb-1" title="${escapeHtml(type)}">${escapeHtml(name)}</span>`;
+    const all = fits.map(([type, name]) => `${type}: ${name}`).join('\n');
+    const more = fits.length > FITS_SHOWN
+        ? `<span class="badge bg-secondary-transparent fw-normal fs-11 mb-1" title="${escapeHtml(all)}">+${fits.length - FITS_SHOWN} more</span>`
+        : '';
+    return `<div class="d-flex flex-wrap">${fits.slice(0, FITS_SHOWN).map(badge).join('')}${more}</div>`;
+}
+
 // Render table rows
 function renderTableRows(products) {
     const tbody = document.getElementById('tableBody');
@@ -629,7 +649,7 @@ function renderTableRows(products) {
     if (products.length === 0) {
         tbody.innerHTML = `
             <tr>
-                <td colspan="9" class="text-center py-4">
+                <td colspan="${document.querySelectorAll('#productsTable thead th').length}" class="text-center py-4">
                     <div class="empty-state">
                         <i class="ti ti-package fs-48 text-muted mb-3"></i>
                         <h5 class="text-muted">No products found</h5>
@@ -653,8 +673,10 @@ function renderTableRows(products) {
             '<span class="badge table-badge bg-success fw-medium fs-10">Active</span>' : 
             '<span class="badge table-badge bg-danger fw-medium fs-10">Inactive</span>';
         
-        // Category display
-        const categoryDisplay = product.category_name || '<span class="text-muted">No Category</span>';
+        // Category with the brand under it
+        const categoryDisplay = `
+            <div>${product.category_name ? escapeHtml(product.category_name) : '<span class="text-muted">No Category</span>'}</div>
+            <div class="fs-12 text-muted">${product.brand ? escapeHtml(product.brand) : 'No brand'}</div>`;
         
         row.innerHTML = `
             <td>
@@ -663,26 +685,26 @@ function renderTableRows(products) {
                     <span class="checkmarks"></span>
                 </label>
             </td>
-            <td>${product.sku || ''}</td>
             <td>
                 <div class="d-flex align-items-center">
-                    <a href="/product_details/${product.id}/">${product.name}</a>
+                    <a href="/product_details/${product.id}/" class="fw-medium">${escapeHtml(product.name)}</a>
                     ${product.unit_count > 0 ? 
                         `<span class="badge bg-info ms-2" title="${product.unit_count} unit${product.unit_count > 1 ? 's' : ''}">
                             ${product.unit_count}U
                         </span>` : ''}
                 </div>
+                <div class="fs-12 text-muted">${escapeHtml(product.sku || '')}</div>
             </td>
             <td>${categoryDisplay}</td>
-            <td>${product.brand || '-'}</td>
+            {% if compatibility_groups %}<td class="fits-cell">${fitsDisplay(product)}</td>{% endif %}
             <td>
                 <a href="javascript:void(0);" 
                    class="view-stock-link fw-bold text-decoration-none ${stockColorClass}"
                    data-bs-toggle="modal" 
                    data-bs-target="#viewStockModal"
                    data-product-id="${product.id}"
-                   data-product-name="${product.name}"
-                   data-sku="${product.sku || ''}">
+                   data-product-name="${escapeHtml(product.name)}"
+                   data-sku="${escapeHtml(product.sku || '')}">
                     ${product.total_available_stock}
                     <i data-feather="chevron-right" class="feather-12"></i>
                 </a>
@@ -694,8 +716,8 @@ function renderTableRows(products) {
                        data-bs-toggle="modal" 
                        data-bs-target="#viewUnitsModal"
                        data-product-id="${product.id}"
-                       data-product-name="${product.name}"
-                       data-sku="${product.sku || ''}">
+                       data-product-name="${escapeHtml(product.name)}"
+                       data-sku="${escapeHtml(product.sku || '')}">
                         UGX ${parseFloat(product.default_price || 0).toLocaleString()}/- 
                         
                     </a>
@@ -1369,6 +1391,9 @@ document.addEventListener('DOMContentLoaded', function() {
 }
 
 /* Responsive */
+/* Fits column: wrap badges instead of widening the table */
+#productsTable td.fits-cell { min-width: 160px; max-width: 260px; white-space: normal; }
+
 @media (max-width: 768px) {
     .card-header .d-flex {
         flex-direction: column;

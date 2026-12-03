@@ -102,6 +102,7 @@ def products_page_context(request, form):
             'total_committed_stock': product.stock_committed,
             'fits': [v.pk for v in product.fits],
             'fits_text': compatibility.fits_text(product),
+            'fits_list': [[v.type.name, v.name] for v in product.fits],   # Fits column
         })
 
     return {

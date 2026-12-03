@@ -2059,6 +2059,21 @@ class CompatibilityTests(TestCase):
         r = self.client.get(reverse('products_page'), {'search': 'boxer'})
         self.assertEqual([p['sku'] for p in json.loads(r.context['products_json'])], ['BS-1'])
 
+    def test_products_table_has_fits_column_only_once_set_up(self):
+        import json
+        from app.models.products import CompatibilityType
+        r = self.client.get(reverse('products_page'))
+        self.assertContains(r, '<th>Fits</th>')
+        self.assertContains(r, '<th>Product / SKU</th>')
+        self.assertNotContains(r, '<th>Brand</th>')
+        rows = {p['sku']: p for p in json.loads(r.context['products_json'])}
+        self.assertEqual(rows['BS-1']['fits_list'], [['Vehicle', 'Bajaj Boxer']])
+        self.assertEqual(rows['OIL-1']['fits_list'], [])
+        CompatibilityType.objects.all().delete()
+        r = self.client.get(reverse('products_page'))
+        self.assertNotContains(r, '<th>Fits</th>')
+        self.assertNotContains(r, 'fits-cell">${')
+
     def test_record_sale_options_carry_fits(self):
         r = self.client.get(reverse('record_sale'))
         self.assertContains(r, 'data-fits="Bajaj Boxer"')
