@@ -2,7 +2,7 @@ from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib import messages
 from app.models.finance import BankAccount, BankTransaction, DailyCashSummary, CashFlow
 from app.forms.finance_forms import BankAccountForm, BankTransactionForm
-from app.selectors.finance_selectors import get_bank_accounts, get_bank_transactions, get_cashflows, get_cashflow_total
+from app.selectors.finance_selectors import get_bank_accounts, get_bank_accounts_with_balance, get_bank_transactions, get_cashflows, get_cashflow_total
 from app.models.products import StoreLocation
 from app.constants import CASHFLOW_TYPES
 from django.views.decorators.http import require_POST
@@ -13,15 +13,24 @@ from django.db.models import Q, Sum
 # BankAccount Views
 
 def bankaccount_list_view(request):
-    accounts = get_bank_accounts(active_only=True)
+    accounts = list(get_bank_accounts_with_balance(active_only=True))
+    for account in accounts:
+        account.balance = (account.opening_balance or 0) + account.movement
     form = BankAccountForm()
 
     context = {
         'accounts': accounts,
+        'total_balance': sum(a.balance for a in accounts),
         'form': form,
     }
     
     return render(request, 'finance/bankaccount_list.html', context)
+
+def _form_errors(form):
+    return '; '.join(f"{form.fields[f].label if f in form.fields else 'Error'}: {' '.join(errs)}"
+                     if f != '__all__' else ' '.join(errs)
+                     for f, errs in form.errors.items())
+
 
 def add_bankaccount_view(request):
     if request.method == 'POST':
@@ -29,46 +38,41 @@ def add_bankaccount_view(request):
         if form.is_valid():
             form.save()
             messages.success(request, 'Bank account added successfully.')
-            
-        return redirect(bankaccount_list_view)
+        else:
+            messages.error(request, f'Bank account not saved. {_form_errors(form)}')
+    return redirect('bankaccount_list')
 
 
 def update_bankaccount_view(request, pk):
     account = get_object_or_404(BankAccount, pk=pk)
-    
     if request.method == 'POST':
         form = BankAccountForm(request.POST, instance=account)
-        
         if form.is_valid():
             form.save()
             messages.success(request, 'Bank account updated successfully.')
-            return redirect('bankaccount_list')
-    else:
-        form = BankAccountForm(instance=account)
-    
-    return render(request, 'finance/bankaccount_form.html', {'form': form, 'account': account})
+        else:
+            messages.error(request, f'Bank account not updated. {_form_errors(form)}')
+    return redirect('bankaccount_list')
 
+
+@require_POST
 def delete_bankaccount_view(request, pk):
     account = get_object_or_404(BankAccount, pk=pk)
-    
-    if request.method == 'POST':
-        account.delete()
-        messages.success(request, 'Bank account deleted successfully.')
-        return redirect('bankaccount_list')
-    
-    return render(request, 'finance/bankaccount_confirm_delete.html', {'account': account})
+    account.delete()
+    messages.success(request, 'Bank account deleted successfully.')
+    return redirect('bankaccount_list')
 
 # BankTransaction Views
 
 def banktransaction_list_view(request):
-    transactions = get_bank_transactions()
+    transactions = get_bank_transactions().select_related('bank_account', 'store').order_by('-date', '-id')
     form = BankTransactionForm()
 
     context = {
         'transactions': transactions,
         'form': form,
     }
-    
+
     return render(request, 'finance/banktransaction_list.html', context)
 
 def add_banktransaction_view(request):
@@ -77,8 +81,9 @@ def add_banktransaction_view(request):
         if form.is_valid():
             form.save()
             messages.success(request, 'Bank transaction added successfully.')
-            
-        return redirect('banktransaction_list')
+        else:
+            messages.error(request, f'Bank transaction not saved. {_form_errors(form)}')
+    return redirect('banktransaction_list')
 
 def update_banktransaction_view(request, pk):
     transaction = get_object_or_404(BankTransaction, pk=pk)
@@ -87,18 +92,16 @@ def update_banktransaction_view(request, pk):
         if form.is_valid():
             form.save()
             messages.success(request, 'Bank transaction updated successfully.')
-            return redirect('banktransaction_list')
-    else:
-        form = BankTransactionForm(instance=transaction)
-    return render(request, 'finance/banktransaction_form.html', {'form': form, 'transaction': transaction})
+        else:
+            messages.error(request, f'Bank transaction not updated. {_form_errors(form)}')
+    return redirect('banktransaction_list')
 
+@require_POST
 def delete_banktransaction_view(request, pk):
     transaction = get_object_or_404(BankTransaction, pk=pk)
-    if request.method == 'POST':
-        transaction.delete()
-        messages.success(request, 'Bank transaction deleted successfully.')
-        return redirect('banktransaction_list')
-    return render(request, 'finance/banktransaction_confirm_delete.html', {'transaction': transaction})
+    transaction.delete()
+    messages.success(request, 'Bank transaction deleted successfully.')
+    return redirect('banktransaction_list')
 
 # Cashflow Views
 

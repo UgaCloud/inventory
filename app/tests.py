@@ -2173,3 +2173,134 @@ class CompatibilityTests(TestCase):
         r = self.client.get(reverse('product_details_page', args=[self.shoe.pk]))
         self.assertEqual(r.context['fits_groups'][0][0], 'Vehicle')
         self.assertContains(r, 'Bajaj Boxer')
+
+
+class ProfitAndLossTests(TestCase):
+    """Financial report: real cost of goods only (no made-up 60%), expenses
+    deducted for net profit, cancelled sales left out."""
+
+    setUp = PurchaseCostUnitTests.setUp
+    add = PurchaseCostUnitTests.add
+
+    def sell(self, product, unit, qty, price):
+        sale = Sales.objects.create(store=self.store, recorded_by=self.user, total_amount=0, balance=0)
+        SalesItem.objects.create(order=sale, product=product, unit=unit, quantity=qty, sale_price=price)
+        return sale
+
+    def pnl(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from app.services.profit import profit_and_loss
+        today = timezone.localdate()
+        return profit_and_loss(today - timedelta(days=1), today)
+
+    def test_net_profit_is_gross_profit_minus_expenses(self):
+        from app.models.expense import Expense
+        self.add(self.carton, 5, 1000)                  # 50 pieces at 100 each
+        self.sell(self.p, self.piece, 3, 150)           # revenue 450, cost 300
+        Expense.objects.create(store=self.store, amount=50, user='p')
+        r = self.pnl()
+        self.assertEqual(r['total_revenue'], 450)
+        self.assertEqual(r['total_cogs'], 300)
+        self.assertEqual(r['gross_profit'], 150)
+        self.assertEqual(r['total_expenses'], 50)
+        self.assertEqual(r['net_profit'], 100)          # was 150: expenses ignored
+        self.assertEqual(r['uncosted_revenue'], 0)
+
+    def test_product_without_cost_is_flagged_not_estimated(self):
+        q = Product.objects.create(name='Gift')
+        ProductUnitPrice.objects.create(product=q, unit=self.piece, conversion_factor=1, price=100)
+        PurchaseOrderItem.objects.create(order=self.order, product=q, unit=self.piece, quantity=10, unit_cost=0)
+        self.sell(q, self.piece, 2, 100)
+        r = self.pnl()
+        self.assertEqual(r['total_cogs'], 0)            # was 120 (60% of 200)
+        self.assertEqual(r['uncosted_revenue'], 200)
+        self.assertEqual(r['uncosted_products'], 1)
+
+    def test_cancelled_sale_is_left_out(self):
+        self.add(self.carton, 5, 1000)
+        sale = self.sell(self.p, self.piece, 3, 150)
+        Sales.objects.filter(pk=sale.pk).update(is_cancelled=True)
+        self.assertEqual(self.pnl()['total_revenue'], 0)
+
+    def test_report_page_shows_expenses_and_uncosted_warning(self):
+        q = Product.objects.create(name='Gift')
+        ProductUnitPrice.objects.create(product=q, unit=self.piece, conversion_factor=1, price=100)
+        PurchaseOrderItem.objects.create(order=self.order, product=q, unit=self.piece, quantity=10, unit_cost=0)
+        self.sell(q, self.piece, 2, 100)
+        r = self.client.get(reverse('financial_details'))
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, 'Profit is overstated')
+        self.assertContains(r, 'Net Profit (UGX)')
+
+
+class BankAccountTests(TestCase):
+    """Bank balances, backdated transactions, and add/edit errors that used
+    to 500 (missing templates)."""
+
+    def setUp(self):
+        from app.models.finance import BankAccount
+        self.user = User.objects.create_superuser('b', 'b@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.store = StoreLocation.objects.create(name='Main')
+        self.account = BankAccount.objects.create(name='Ops', account_number='001', bank_name='Stanbic',
+                                                  opening_balance=1000)
+
+    def post_tx(self, kind, amount, **extra):
+        data = {'bank_account': self.account.pk, 'store': self.store.pk, 'transaction_type': kind,
+                'money_source': 'EXTERNAL', 'amount': amount, 'user': 'b', 'date': '2026-01-15'}
+        data.update(extra)
+        return self.client.post(reverse('add_banktransaction_page'), data)
+
+    def test_balance_subtracts_withdrawals(self):
+        from app.selectors.finance_selectors import get_bank_balance
+        self.post_tx('DEPOSIT', 500)
+        self.post_tx('WITHDRAWAL', 200)
+        self.post_tx('CHARGE', 30)
+        self.assertEqual(get_bank_balance(self.account), 1270)    # was 1730: withdrawals added
+        r = self.client.get(reverse('bankaccount_list'))
+        self.assertContains(r, '1,270')
+
+    def test_transaction_can_be_backdated(self):
+        from app.models.finance import BankTransaction, CashFlow
+        self.post_tx('DEPOSIT', 500)
+        tx = BankTransaction.objects.get()
+        self.assertEqual(str(tx.date), '2026-01-15')
+        self.assertEqual(str(CashFlow.objects.get(source='bank', source_id=tx.pk).date), '2026-01-15')
+
+    def test_invalid_add_and_edit_redirect_with_error(self):
+        from app.models.finance import BankTransaction
+        r = self.post_tx('DEPOSIT', -5)
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(BankTransaction.objects.count(), 0)
+        self.post_tx('DEPOSIT', 500)
+        tx = BankTransaction.objects.get()
+        r = self.client.post(reverse('edit_banktransaction_page', args=[tx.pk]), {'amount': -1})
+        self.assertEqual(r.status_code, 302)                      # was 500
+        r = self.client.post(reverse('edit_bankaccount_page', args=[self.account.pk]), {})
+        self.assertEqual(r.status_code, 302)                      # was 500
+
+    def test_delete_needs_post(self):
+        from app.models.finance import BankAccount
+        self.assertEqual(self.client.get(reverse('delete_bankaccount_page', args=[self.account.pk])).status_code, 405)
+        self.client.post(reverse('delete_bankaccount_page', args=[self.account.pk]))
+        self.assertFalse(BankAccount.objects.exists())
+
+
+class CustomerPaymentListTests(TestCase):
+    """The sidebar Payments link pointed nowhere; it now opens a payments list."""
+
+    def test_payments_page_lists_payments(self):
+        from app.models.customers import Customer, Payment
+        from app.models.finance import PaymentMethod
+        user = User.objects.create_superuser('c', 'c@example.com', 'pw')
+        self.client.force_login(user)
+        store = StoreLocation.objects.create(name='Main')
+        cust = Customer.objects.create(name='Jane')
+        cash = PaymentMethod.objects.create(name='Cash')
+        Payment.objects.create(customer=cust, amount=12500, payment_method=cash, store=store, reference='R-1')
+        r = self.client.get(reverse('customer_payment_list'))
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, 'Jane')
+        self.assertContains(r, '12,500')
+        self.assertContains(self.client.get(reverse('index_page')), reverse('customer_payment_list'))

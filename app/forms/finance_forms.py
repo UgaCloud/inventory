@@ -1,3 +1,4 @@
+from django.utils import timezone
 from django import forms
 from app.constants import BANK_MONEY_SOURCES
 from app.models.finance import BankAccount, BankTransaction
@@ -19,15 +20,22 @@ class BankTransactionForm(forms.ModelForm):
     class Meta:
         model = BankTransaction
         fields = [
-            'bank_account', 'store', 'transaction_type', 'money_source', 'amount',
+            'bank_account', 'store', 'date', 'transaction_type', 'money_source', 'amount',
             'reference', 'user', 'note',
         ]
+        widgets = {'date': forms.DateInput(attrs={'type': 'date'}, format='%Y-%m-%d')}
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if not self.instance.pk:
             self.initial.pop('money_source', None)
             self.fields['money_source'].initial = ''
+        # Defaults to today; fill it in to backdate a transaction
+        self.fields['date'].required = False
+        self.fields['date'].initial = timezone.localdate
+
+    def clean_date(self):
+        return self.cleaned_data.get('date') or timezone.localdate()
 
     def clean_amount(self):
         amount = self.cleaned_data.get('amount')

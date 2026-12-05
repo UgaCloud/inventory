@@ -81,7 +81,7 @@
                                            data-bank-account="{{ tx.bank_account.id }}"
                                            data-store="{{ tx.store_id }}"
                                            data-money-source="{{ tx.money_source }}"
-                                           data-date="{{ tx.date }}"
+                                           data-date="{{ tx.date|date:'Y-m-d' }}"
                                            data-amount="{{ tx.amount }}"
                                            data-transaction-type="{{ tx.transaction_type }}"
                                            data-reference="{{ tx.reference }}"

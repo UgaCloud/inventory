@@ -91,7 +91,8 @@ class BankAccount(models.Model):
 class BankTransaction(models.Model):
     bank_account = models.ForeignKey(BankAccount, on_delete=models.CASCADE, related_name='transactions')
     store = models.ForeignKey('app.StoreLocation', on_delete=models.CASCADE)
-    date = models.DateField(auto_now_add=True)
+    # The day the money moved (defaults to today; can be backdated)
+    date = models.DateField(default=timezone.localdate)
     amount = models.DecimalField(max_digits=12, decimal_places=0)
     transaction_type = models.CharField(max_length=20, choices=TRANSACTION_TYPES)
     # Deposits / withdrawals: moved from / to a store's till (cash), or new

@@ -172,6 +172,7 @@ MENU_MODULE_MAP = {
     'customer_delete': 13,
     'customer_add_payment': 13,
     'customer_ledger_list': 13,
+    'customer_payment_list': 13,
     'customer_ledger_detail': 13,
     'create_customer_ajax': 13,
     
