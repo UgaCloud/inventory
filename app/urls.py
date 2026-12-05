@@ -20,6 +20,8 @@ from .views.human_resource_views import *
 from app.views.product_autocomplete import product_autocomplete
 from app.views.expense_views import *
 from app.views.finance_views import *
+from app.views.payables_views import (supplier_payment_list_view, delete_supplier_payment_view,
+                                     supplier_statement_view, payables_view)
 from app.views.product_views import bulk_add_categories_view, download_category_template_view
 from app.views import compatibility_views as compat_views
 from .views.reports import sales_report_views, inventory_reports
@@ -229,6 +231,10 @@ urlpatterns = [
     # Manual close day (DailyCashSummary) URL
     path('finance/close_day/', close_day_view, name='close_day'),
     path('finance/daily-cash/', daily_cash_list_view, name='daily_cash_list'),
+    path('finance/supplier-payments/', supplier_payment_list_view, name='supplier_payment_list'),
+    path('finance/supplier-payments/<int:pk>/delete/', delete_supplier_payment_view, name='delete_supplier_payment'),
+    path('finance/payables/', payables_view, name='payables'),
+    path('suppliers/<int:supplier_id>/statement/', supplier_statement_view, name='supplier_statement'),
     path('products/categories/bulk-add/', bulk_add_categories_view, name='bulk_add_categories'),
     path('products/categories/bulk-template/', download_category_template_view, name='download_category_template'),
     path('products/compatibility/', compat_views.compatibility_list_view, name='compatibility_list'),

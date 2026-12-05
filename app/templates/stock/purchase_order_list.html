@@ -119,11 +119,12 @@
                                     {% endif %}
                                 </td>
                                 <td class="text-end" data-order="{{ purchase.total_cost }}">{{ purchase.total_cost|floatformat:0|intcomma }}</td>
-                                <td class="text-end" data-order="{{ purchase.amount_paid }}">
-                                    {% if purchase.amount_paid >= purchase.total_cost and purchase.total_cost %}<span class="text-success">{{ purchase.amount_paid|floatformat:0|intcomma }}</span>
-                                    {% elif purchase.amount_paid %}{{ purchase.amount_paid|floatformat:0|intcomma }}
+                                <td class="text-end" data-order="{{ purchase.paid_total }}">
+                                    {% if purchase.paid_total >= purchase.total_cost and purchase.total_cost %}<span class="text-success">{{ purchase.paid_total|floatformat:0|intcomma }}</span>
+                                    {% elif purchase.paid_total %}{{ purchase.paid_total|floatformat:0|intcomma }}
                                     {% else %}<span class="text-muted">Not paid</span>{% endif %}
-                                    {% if purchase.payment_method %}<div class="fs-12 text-muted">{{ purchase.payment_method.name }}</div>{% endif %}
+                                    {% if purchase.allocated %}<div class="fs-12 text-muted">incl. {{ purchase.allocated|floatformat:0|intcomma }} paid later</div>{% elif purchase.payment_method %}<div class="fs-12 text-muted">{{ purchase.payment_method.name }}</div>{% endif %}
+                                    {% if purchase.status == 'RECEIVED' and purchase.balance_due > 0 %}<div class="fs-12"><a href="{% url 'supplier_payment_list' %}?pay={{ purchase.supplier_id }}&po={{ purchase.id }}">Pay {{ purchase.balance_due|floatformat:0|intcomma }}</a></div>{% endif %}
                                 </td>
                                 <td class="order-recorded-by">
                                     <div class="d-flex align-items-center">

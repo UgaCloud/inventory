@@ -210,6 +210,10 @@ MENU_MODULE_MAP = {
     'delete_bankaccount_page': 16,
     'delete_banktransaction_page': 16,
     'cashflow_list': 16,
+    'supplier_payment_list': 16,
+    'delete_supplier_payment': 16,
+    'payables': 16,
+    'supplier_statement': 16,
     'close_day': 16,
     'daily_cash_list': 16,
 }

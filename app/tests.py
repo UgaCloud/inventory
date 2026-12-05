@@ -2304,3 +2304,115 @@ class CustomerPaymentListTests(TestCase):
         self.assertContains(r, 'Jane')
         self.assertContains(r, '12,500')
         self.assertContains(self.client.get(reverse('index_page')), reverse('customer_payment_list'))
+
+
+class SupplierPayablesTests(TestCase):
+    """Supplier payments, balances, statements and payables aging (app/services/payables.py)."""
+
+    def setUp(self):
+        from app.models.finance import PaymentMethod
+        self.user = User.objects.create_superuser('s', 's@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.store = StoreLocation.objects.create(name='Main')
+        self.cash = PaymentMethod.objects.create(name='Cash', is_default=True)
+        self.supplier = Supplier.objects.create(name='Acme', payment_terms='Net 30')
+        self.po1 = self.order(60000, days_ago=40)
+        self.po2 = self.order(50000, days_ago=10)
+
+    def order(self, total, days_ago=0, status='RECEIVED', paid=0, supplier=None):
+        from datetime import timedelta
+        from django.utils import timezone
+        po = PurchaseOrder.objects.create(supplier=supplier or self.supplier, store=self.store, status=status,
+                                          recorded_by='s', total_cost=total, amount_paid=paid)
+        PurchaseOrder.objects.filter(pk=po.pk).update(purchase_date=timezone.localdate() - timedelta(days=days_ago))
+        po.refresh_from_db()
+        return po
+
+    def pay(self, amount, **kw):
+        from app.services.payables import record_supplier_payment
+        return record_supplier_payment(self.supplier, amount, self.cash, store=self.store, **kw)
+
+    def due(self, po):
+        from app.services.payables import orders_with_payments
+        return orders_with_payments().get(pk=po.pk).balance_due
+
+    def test_payment_goes_to_oldest_orders_first(self):
+        from app.models.finance import CashFlow
+        from app.services.payables import supplier_balance
+        p = self.pay(80000)
+        self.assertEqual([(a.purchase_order_id, a.amount) for a in p.allocations.order_by('id')],
+                         [(self.po1.pk, 60000), (self.po2.pk, 20000)])
+        self.assertEqual(self.due(self.po1), 0)
+        self.assertEqual(self.due(self.po2), 30000)
+        self.assertEqual(supplier_balance(self.supplier), 30000)
+        cf = CashFlow.objects.get(source='supplier_payment', source_id=p.pk)
+        self.assertEqual((cf.amount, cf.transaction_type, cf.payment_method), (-80000, 'SUPPLIER_PAYMENT', self.cash))
+
+    def test_payment_to_a_chosen_order(self):
+        p = self.pay(10000, purchase_order=self.po2)
+        self.assertEqual(list(p.allocations.values_list('purchase_order_id', flat=True)), [self.po2.pk])
+        self.assertEqual(self.due(self.po1), 60000)
+
+    def test_overpayment_is_kept_as_advance(self):
+        from app.services.payables import supplier_balance
+        p = self.pay(150000)
+        self.assertEqual(p.unallocated, 40000)
+        self.assertEqual(supplier_balance(self.supplier), -40000)
+
+    def test_paid_when_ordering_and_pending_orders(self):
+        from app.services.payables import supplier_balance
+        po3 = self.order(30000, paid=20000)                       # paid 20k of 30k when ordering
+        self.assertEqual(self.due(po3), 10000)
+        self.order(90000, status='PENDING', paid=5000)            # deposit on an order not yet received
+        self.assertEqual(supplier_balance(self.supplier), 60000 + 50000 + 30000 - 20000 - 5000)
+
+    def test_order_of_another_supplier_is_refused(self):
+        from django.core.exceptions import ValidationError
+        other = Supplier.objects.create(name='Other')
+        with self.assertRaises(ValidationError):
+            self.pay(1000, purchase_order=self.order(5000, supplier=other))
+
+    def test_deleting_payment_restores_what_is_owed(self):
+        from app.models.finance import CashFlow
+        p = self.pay(60000)
+        self.client.post(reverse('delete_supplier_payment', args=[p.pk]))
+        self.assertEqual(self.due(self.po1), 60000)
+        self.assertFalse(CashFlow.objects.filter(source='supplier_payment').exists())
+
+    def test_aging_uses_payment_terms(self):
+        from app.services.payables import payables_aging
+        self.order(20000, days_ago=75)                            # due 45 days ago
+        row = payables_aging()['rows'][0]
+        self.assertEqual(row['buckets']['not_due'], 50000)       # po2: due in 20 days
+        self.assertEqual(row['buckets']['1_30'], 60000)          # po1: 10 days overdue
+        self.assertEqual(row['buckets']['31_60'], 20000)
+        self.assertEqual(row['balance'], 130000)
+
+    def test_statement_running_balance(self):
+        from app.services.payables import supplier_statement
+        self.pay(70000)
+        st = supplier_statement(self.supplier)
+        self.assertEqual([l['balance'] for l in st['lines']], [60000, 110000, 40000])
+        self.assertEqual(st['closing'], 40000)
+
+    def test_pages(self):
+        r = self.client.post(reverse('supplier_payment_list'), {
+            'supplier': self.supplier.pk, 'purchase_order': self.po2.pk, 'date': '2026-11-01',
+            'amount': '50000', 'payment_method': self.cash.pk, 'store': self.store.pk, 'reference': 'TT-9'})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.due(self.po2), 0)
+        for name, args in (('supplier_payment_list', []), ('payables', []), ('supplier_page', []),
+                           ('supplier_statement', [self.supplier.pk]), ('purchase_order_list', [])):
+            with self.subTest(name=name):
+                r = self.client.get(reverse(name, args=args))
+                self.assertEqual(r.status_code, 200)
+        self.assertContains(self.client.get(reverse('payables')), '60,000')
+        self.assertContains(self.client.get(reverse('supplier_statement', args=[self.supplier.pk])), 'TT-9')
+        self.assertContains(self.client.get(reverse('purchase_order_list')), f'po={self.po1.pk}')
+
+    def test_rebuild_keeps_supplier_payments(self):
+        from app.models.finance import CashFlow
+        from app.services.cash_flows import rebuild_all
+        self.pay(10000)
+        rebuild_all()
+        self.assertEqual(CashFlow.objects.filter(source='supplier_payment').count(), 1)
