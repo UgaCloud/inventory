@@ -229,6 +229,8 @@ MENU_MODULE_MAP = {
     'trial_balance': 16,
     'balance_sheet': 16,
     'income_statement': 16,
+    'books_lock': 16,
+    'audit_log': 16,
     'supplier_statement': 16,
     'close_day': 16,
     'daily_cash_list': 16,

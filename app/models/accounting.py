@@ -9,7 +9,7 @@ entries are; only manual entries (source 'manual') are typed in.
 from django.db import models
 from django.utils import timezone
 
-__all__ = ['Account', 'JournalEntry', 'JournalLine']
+__all__ = ['Account', 'JournalEntry', 'JournalLine', 'BooksLock', 'AuditLog']
 
 ACCOUNT_TYPES = [
     ('ASSET', 'Asset'),
@@ -106,3 +106,39 @@ class JournalLine(models.Model):
 
     def __str__(self):
         return f'{self.account}: Dr {self.debit} Cr {self.credit}'
+
+
+class BooksLock(models.Model):
+    """The closing date: nothing dated on or before lock_date can be added, changed or deleted.
+    One row (pk 1); see app/services/controls.py."""
+    lock_date = models.DateField(null=True, blank=True)
+    note = models.CharField(max_length=255, blank=True, default='')
+    updated_by = models.CharField(max_length=150, blank=True, default='')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'app_books_lock'
+
+    def __str__(self):
+        return f'Books closed up to {self.lock_date}' if self.lock_date else 'Books open'
+
+
+class AuditLog(models.Model):
+    """Who created, changed or deleted a money record, and what changed."""
+    ACTIONS = [('create', 'Created'), ('update', 'Changed'), ('delete', 'Deleted')]
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    user = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True)
+    username = models.CharField(max_length=150, blank=True, default='')
+    action = models.CharField(max_length=10, choices=ACTIONS)
+    model = models.CharField(max_length=40, db_index=True)
+    object_id = models.CharField(max_length=40, db_index=True)
+    object_repr = models.CharField(max_length=255, blank=True, default='')
+    changes = models.JSONField(default=dict, blank=True)   # {field label: [old, new]}
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        db_table = 'app_audit_log'
+        indexes = [models.Index(fields=['model', 'object_id'])]
+
+    def __str__(self):
+        return f'{self.created_at:%Y-%m-%d %H:%M} {self.username} {self.action} {self.model} {self.object_repr}'

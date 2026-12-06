@@ -286,12 +286,24 @@ def sync_purchase(order):
     ap = account('payables')
     supplier = order.supplier
     lines = []
+    ordered = order.purchase_date or timezone.localdate()
+    common = dict(store=order.store, reference=f'PO-{order.pk}', user=order.recorded_by)
+    entries = [dict(common, date=ordered, description=f'Purchase order PO-{order.pk} ({supplier})',
+                    lines=pair(ap, method_account(order.payment_method), order.amount_paid, 'Paid when ordering',
+                               supplier=supplier))]
     if order.status == 'RECEIVED':
-        lines += pair(account('inventory'), ap, order.total_cost, f'Goods received from {supplier}', supplier=supplier)
-    lines += pair(ap, method_account(order.payment_method), order.amount_paid, 'Paid when ordering', supplier=supplier)
-    _replace('purchase', order.pk, [dict(date=order.purchase_date or timezone.localdate(), store=order.store,
-                                         reference=f'PO-{order.pk}', user=order.recorded_by,
-                                         description=f'Purchase order PO-{order.pk} ({supplier})', lines=lines)])
+        entries.append(dict(common, date=receipt_date(order), description=f'Goods received, PO-{order.pk} ({supplier})',
+                            lines=pair(account('inventory'), ap, order.total_cost, f'Goods received from {supplier}',
+                                       supplier=supplier)))
+    _replace('purchase', order.pk, entries)
+
+
+def receipt_date(order):
+    """When an order's goods came in: its first stock batch, else the order date."""
+    from app.models.transactions import InventoryBatch
+    first = (InventoryBatch.objects.filter(purchase_order_item__order=order).order_by('received_date')
+             .values_list('received_date', flat=True).first())
+    return _local_date(first) if first else (order.purchase_date or timezone.localdate())
 
 
 def sync_supplier_payment(payment):
@@ -486,15 +498,21 @@ def save_manual_entry(lines, date, reference='', description='', user='', entry=
     total_credit = sum(l[2] for l in clean)
     if total_debit != total_credit:
         raise ValidationError(f'Debits ({total_debit:,}) and credits ({total_credit:,}) must be equal.')
+    from app.services import controls
     if entry is None:
         entry = JournalEntry(source='manual')
     elif not entry.is_manual:
         raise ValidationError('Only manual entries can be edited.')
+    before = controls.snapshot(JournalEntry.objects.get(pk=entry.pk)) if entry.pk else None
     entry.date, entry.reference, entry.description, entry.user = date, reference, description, str(user or '')
     entry.save()
     entry.lines.all().delete()
     JournalLine.objects.bulk_create([JournalLine(entry=entry, account=a, debit=d, credit=c, memo=m)
                                      for a, d, c, m in clean])
+    after = controls.snapshot(entry)
+    changes = controls.diff(JournalEntry, before or {}, after)
+    if before is None or changes:
+        controls.log(entry, 'create' if before is None else 'update', changes)
     return entry
 
 

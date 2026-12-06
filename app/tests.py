@@ -2895,3 +2895,160 @@ class FinancialStatementTests(AccountingFixture):
         menu = self.client.get(reverse('index_page'))
         self.assertContains(menu, reverse('income_statement'))
         self.assertContains(menu, reverse('balance_sheet'))
+
+
+class FinanceControlsTests(AccountingFixture):
+    """Closing date and audit trail (app/services/controls.py)."""
+
+    def setUp(self):
+        super().setUp()
+        from datetime import date, timedelta
+        from app.services import controls
+        self.today = date.today()
+        self.old = self.today - timedelta(days=40)
+        self.closed = self.today - timedelta(days=30)
+        self.controls = controls
+
+    def lock(self):
+        self.controls.set_lock_date(self.closed, 'ac')
+
+    def test_closed_period_refuses_changes(self):
+        from app.models.expense import Expense
+        from app.services.controls import PeriodLocked
+        from django.db import transaction
+        exp = Expense.objects.create(store=self.store, amount=50, user='ac', date=self.old)
+        self.lock()
+        with self.assertRaises(PeriodLocked), transaction.atomic():
+            Expense.objects.create(store=self.store, amount=10, user='ac', date=self.old)
+        exp.amount = 60
+        with self.assertRaises(PeriodLocked), transaction.atomic():
+            exp.save()
+        exp.refresh_from_db()
+        exp.description = 'just a note'                      # not an accounting change
+        exp.save()
+        exp.date = self.today                                # moving it out of the closed period
+        with self.assertRaises(PeriodLocked), transaction.atomic():
+            exp.save()
+        with self.assertRaises(PeriodLocked), transaction.atomic():
+            Expense.objects.get(pk=exp.pk).delete()
+        Expense.objects.create(store=self.store, amount=10, user='ac', date=self.today)   # open period: fine
+
+    def test_refused_change_becomes_a_message(self):
+        """A view hitting the closing date redirects back with the reason (JSON for AJAX calls)."""
+        from django.contrib.messages import get_messages
+        from django.contrib.messages.storage.fallback import FallbackStorage
+        from django.contrib.sessions.backends.db import SessionStore
+        from django.test import RequestFactory
+        from app.middleware import FinanceControlsMiddleware
+        from app.services.controls import PeriodLocked
+        mw = FinanceControlsMiddleware(lambda r: None)
+        request = RequestFactory().post('/expenses/1/delete/', HTTP_REFERER='/expenses/')
+        request.session = SessionStore()
+        request._messages = FallbackStorage(request)
+        r = mw.process_exception(request, PeriodLocked('The books are closed up to 01 Nov 2026.'))
+        self.assertEqual((r.status_code, r.url), (302, '/expenses/'))
+        self.assertIn('books are closed', ' '.join(str(m) for m in get_messages(request)))
+        ajax = RequestFactory().post('/x/', HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+        r = mw.process_exception(ajax, PeriodLocked('closed'))
+        self.assertEqual(r.status_code, 400)
+        self.assertIsNone(mw.process_exception(request, ValueError('other errors are left alone')))
+
+    def test_day_to_day_work_on_old_records_still_works(self):
+        from app.services.customer_transactions import allocate_bulk_payment_to_sales
+        s = self.sale(4, 100, paid=100, customer=self.jane)
+        Sales.objects.filter(pk=s.pk).update(sale_date=self.old)
+        self.lock()
+        allocate_bulk_payment_to_sales(self.jane, 300, self.momo, store=self.store)   # paying an old invoice
+        s.refresh_from_db()
+        self.assertEqual(s.balance, 0)
+        s.cancel_sale(self.user, 'customer returned everything')                     # reversal posts today
+        s.refresh_from_db()
+        self.assertTrue(s.is_cancelled)
+        self.assertTrue(self.balanced())
+
+    def test_old_order_received_today_posts_today(self):
+        from app.models.accounting import JournalEntry
+        po = PurchaseOrder.objects.create(supplier=self.supplier, store=self.store, status='PENDING',
+                                          recorded_by='ac', total_cost=120, amount_paid=0)
+        PurchaseOrderItem.objects.create(order=po, product=self.p, unit=self.piece, quantity=2, unit_cost=60)
+        PurchaseOrder.objects.filter(pk=po.pk).update(purchase_date=self.old)
+        self.lock()
+        po.refresh_from_db()
+        po.status = 'RECEIVED'
+        po.save()
+        po.apply_stock_status()
+        entries = {e.date: e for e in JournalEntry.objects.filter(source='purchase', source_id=po.pk)}
+        self.assertIn(self.today, entries)
+        self.assertNotIn(self.old, entries)
+        self.assertTrue(self.balanced())
+
+    def test_manual_entry_in_closed_period(self):
+        from app.services import accounting as A
+        from app.services.controls import PeriodLocked
+        from django.db import transaction
+        self.lock()
+        with self.assertRaises(PeriodLocked), transaction.atomic():
+            A.save_manual_entry([(A.account('suspense'), 5, 0, ''), (A.account('capital'), 0, 5, '')], self.old)
+        A.save_manual_entry([(A.account('suspense'), 5, 0, ''), (A.account('capital'), 0, 5, '')], self.today)
+
+    def test_closing_date_page(self):
+        from app.models.accounting import BooksLock
+        clerk = User.objects.create_user('clerk', 'c@example.com', 'pw')
+        self.client.force_login(clerk)
+        self.assertEqual(self.client.get(reverse('books_lock')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('audit_log')).status_code, 403)
+        self.client.force_login(self.user)
+        self.client.post(reverse('books_lock'), {'lock_date': str(self.today)})       # today is still open
+        self.assertIsNone(BooksLock.objects.filter(pk=1).values_list('lock_date', flat=True).first())
+        self.client.post(reverse('books_lock'), {'lock_date': str(self.closed), 'note': 'Sent to accountant'})
+        self.assertEqual(BooksLock.objects.get(pk=1).lock_date, self.closed)
+        r = self.client.get(reverse('books_lock'))
+        self.assertContains(r, 'Books are closed up to')
+        self.assertContains(r, 'Changes to the closing date')
+        self.client.post(reverse('books_lock'), {'lock_date': ''})
+        self.assertIsNone(BooksLock.objects.get(pk=1).lock_date)
+
+    def test_audit_trail(self):
+        from app.models.accounting import AuditLog
+        from app.models.expense import Expense, ExpenseCategory
+        self.controls.set_current_user(self.user)
+        try:
+            exp = Expense.objects.create(store=self.store, amount=50, user='ac', payment_method=self.cash,
+                                         category=ExpenseCategory.objects.create(name='Fuel'))
+            exp.amount = 75
+            exp.save()
+            exp.save()                                       # nothing changed: no entry
+            exp.delete()
+        finally:
+            self.controls.set_current_user(None)
+        logs = list(AuditLog.objects.filter(model='Expense').order_by('id'))
+        self.assertEqual([l.action for l in logs], ['create', 'update', 'delete'])
+        self.assertEqual({l.username for l in logs}, {'ac'})
+        self.assertEqual(logs[1].changes, {'Amount': ['50', '75']})
+        self.assertEqual(logs[0].changes['Category'][1], 'Fuel')
+        r = self.client.get(reverse('audit_log'), {'model': 'Expense'})
+        self.assertContains(r, '50 &rarr; 75')
+
+
+from django.test import TransactionTestCase  # noqa: E402
+
+
+class ClosingDateRequestTests(TransactionTestCase):
+    """A real request refused by the closing date, in autocommit mode as in production."""
+
+    def test_delete_in_closed_period_is_refused_with_a_message(self):
+        from datetime import date, timedelta
+        from app.models.expense import Expense
+        from app.services import controls
+        user = User.objects.create_superuser('tx', 'tx@example.com', 'pw')
+        self.client.force_login(user)
+        store = StoreLocation.objects.create(name='Main')
+        exp = Expense.objects.create(store=store, amount=50, user='tx', date=date.today() - timedelta(days=40))
+        controls.set_lock_date(date.today() - timedelta(days=30), 'tx')
+        r = self.client.post(reverse('delete_expense_page', args=[exp.pk]), HTTP_REFERER='/expenses/')
+        self.assertEqual((r.status_code, r['Location']), (302, '/expenses/'))
+        self.assertTrue(Expense.objects.filter(pk=exp.pk).exists())
+        self.assertContains(self.client.get(reverse('expense_list')), 'books are closed up to')
+        r = self.client.post(reverse('delete_expense_page', args=[exp.pk]), HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+        self.assertEqual(r.status_code, 400)
+        self.assertTrue(Expense.objects.filter(pk=exp.pk).exists())

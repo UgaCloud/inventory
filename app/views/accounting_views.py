@@ -280,3 +280,70 @@ def balance_sheet_view(request):
     params.pop('export', None)
     return render(request, 'finance/accounting/balance_sheet.html', dict(data, as_of=as_of,
                                                                           query=params.urlencode()))
+
+
+# ── Controls: closing date and audit trail (admins) ──────────────────────
+
+def _admin_only(request):
+    from django.http import HttpResponseForbidden
+    from app.services.daily_cash import is_admin_user
+    if not is_admin_user(request.user):
+        return HttpResponseForbidden('Only admins can open this page.')
+    return None
+
+
+@login_required
+def books_lock_view(request):
+    from app.models.accounting import AuditLog, BooksLock
+    from app.services import controls
+    denied = _admin_only(request)
+    if denied:
+        return denied
+    if request.method == 'POST':
+        value = (request.POST.get('lock_date') or '').strip()
+        try:
+            day = date.fromisoformat(value) if value else None
+        except ValueError:
+            messages.error(request, f'"{value}" is not a date.')
+            return redirect('books_lock')
+        if day and day >= date.today():
+            messages.error(request, 'The closing date must be in the past: today is still being recorded.')
+            return redirect('books_lock')
+        controls.set_lock_date(day, request.user.get_username(), (request.POST.get('note') or '').strip()[:255])
+        messages.success(request, f'Books closed up to {day:%d %b %Y}.' if day else 'Books reopened: no closing date.')
+        return redirect('books_lock')
+    return render(request, 'finance/accounting/books_lock.html', {
+        'lock': BooksLock.objects.filter(pk=1).first(),
+        'history': AuditLog.objects.filter(model='Closing date')[:20]})
+
+
+@login_required
+def audit_log_view(request):
+    from app.models.accounting import AuditLog
+    from app.services.controls import AUDITED
+    denied = _admin_only(request)
+    if denied:
+        return denied
+    start, start_s = _date(request, 'start')
+    end, end_s = _date(request, 'end')
+    filters = {k: (request.GET.get(k) or '').strip() for k in ('model', 'action', 'user', 'q')}
+    logs = AuditLog.objects.all()
+    if start:
+        logs = logs.filter(created_at__date__gte=start)
+    if end:
+        logs = logs.filter(created_at__date__lte=end)
+    if filters['model']:
+        logs = logs.filter(model=filters['model'])
+    if filters['action']:
+        logs = logs.filter(action=filters['action'])
+    if filters['user']:
+        logs = logs.filter(username=filters['user'])
+    if filters['q']:
+        logs = logs.filter(Q(object_repr__icontains=filters['q']) | Q(object_id=filters['q']))
+    page = Paginator(logs, 50).get_page(request.GET.get('page'))
+    params = request.GET.copy()
+    params.pop('page', None)
+    return render(request, 'finance/accounting/audit_log.html', {
+        'page': page, 'query': params.urlencode(), 'filters': dict(filters, start=start_s, end=end_s),
+        'models': sorted(set(AUDITED.values())), 'actions': AuditLog.ACTIONS,
+        'users': AuditLog.objects.order_by('username').values_list('username', flat=True).distinct()})

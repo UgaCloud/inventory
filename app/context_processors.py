@@ -137,6 +137,8 @@ def app_menu(request):
                         {'label': 'Chart of Accounts', 'url_name': 'chart_of_accounts'},
                         {'label': 'Journal', 'url_name': 'journal'},
                         {'label': 'Trial Balance', 'url_name': 'trial_balance'},
+                        {'label': 'Closing Date', 'url_name': 'books_lock'},
+                        {'label': 'Audit Trail', 'url_name': 'audit_log'},
                     ],
                 },
                 {'label': 'Cash Flow', 'url_name': 'cashflow_list'},
