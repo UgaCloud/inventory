@@ -19,7 +19,12 @@
                     <button type="submit" class="btn btn-primary">Print <i class="ti ti-print"></i></button>
                 </li>
                 <li>
-                    <a href="{% url 'sales_return_create' sale.pk %}" class="btn btn-outline-primary text-nowrap">Return Items <i class="ti ti-arrow-back-up"></i></a>
+                    <style>
+                        /* the theme sizes links in this bar as 35px icon squares */
+                        .table-top-head li a.btn-text { width: auto; height: auto; padding: .375rem .75rem; white-space: nowrap; }
+                        .table-top-head li a.btn-text:hover { background: var(--bs-primary, #FE9F43); color: #fff; }
+                    </style>
+                    <a href="{% url 'sales_return_create' sale.pk %}" class="btn btn-outline-primary btn-text">Return Items <i class="ti ti-arrow-back-up ms-1"></i></a>
                 </li>
                 {% if not returns %}
                 <li>
