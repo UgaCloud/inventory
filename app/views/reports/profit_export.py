@@ -137,7 +137,7 @@ def _excel(report):
 
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = 'Profit and Loss'
+    ws.title = report.get('sheet', 'Profit and Loss')[:31]
     bold = Font(bold=True)
     head_fill = PatternFill(start_color='366092', end_color='366092', fill_type='solid')
     total_fill = PatternFill(start_color='F2F2F2', end_color='F2F2F2', fill_type='solid')

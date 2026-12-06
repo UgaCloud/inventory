@@ -2692,8 +2692,8 @@ class ProfitAndLossMenuTests(TestCase):
         self.assertEqual(self.client.get(reverse('financial_details')).status_code, 200)
 
 
-class AccountingTests(TestCase):
-    """Double-entry postings (app/services/accounting.py)."""
+class AccountingFixture(TestCase):
+    """A store, Sugar costing 60 a piece, cash and mobile money, a customer and a received purchase order."""
 
     def setUp(self):
         from app.models.customers import Customer
@@ -2734,6 +2734,11 @@ class AccountingTests(TestCase):
                                  balance=qty * price - paid, payment_method=method or self.cash, customer=customer)
         SalesItem.objects.create(order=s, product=self.p, unit=self.piece, quantity=qty, sale_price=price)
         return s
+
+
+
+class AccountingTests(AccountingFixture):
+    """Double-entry postings (app/services/accounting.py)."""
 
     def test_purchase_and_supplier_payment(self):
         from app.services import accounting as A
@@ -2846,3 +2851,47 @@ class AccountingTests(TestCase):
         self.client.post(reverse('chart_of_accounts'), {'code': '1500', 'name': 'Equipment', 'type': 'ASSET'})
         self.assertContains(self.client.get(reverse('chart_of_accounts')), 'Equipment')
         self.assertContains(self.client.get(reverse('index_page')), reverse('trial_balance'))
+
+
+class FinancialStatementTests(AccountingFixture):
+    """Balance sheet and profit and loss from the journal."""
+
+    def test_profit_and_loss_and_balance_sheet_agree(self):
+        from datetime import date
+        from app.models.expense import Expense, ExpenseCategory
+        from app.services import accounting as A
+        self.sale(4, 100, paid=100, customer=self.jane)                      # Jane owes 300
+        bob = self.jane.__class__.objects.create(name='Bob')
+        self.sale(1, 100, paid=250, customer=bob)                            # Bob paid 150 ahead
+        Expense.objects.create(store=self.store, category=ExpenseCategory.objects.create(name='Rent'),
+                               amount=30, user='ac', payment_method=self.cash)
+        pl = A.income_statement(date(2000, 1, 1), date(2100, 1, 1))
+        self.assertEqual(pl['revenue'], 500)
+        self.assertEqual(pl['cost'], 300)                                   # 5 x 60
+        self.assertEqual(pl['gross_profit'], 200)
+        self.assertEqual(pl['net_profit'], 170)
+        bs = A.balance_sheet()
+        self.assertTrue(bs['balanced'])
+        labels = {r['label']: r['amount'] for r in bs['assets'] + bs['liabilities'] + bs['equity']}
+        self.assertEqual(labels['Accounts receivable'], 300)
+        self.assertEqual(labels['Customer credit (paid in advance)'], 150)
+        self.assertEqual(labels['Accounts payable'], 400)                   # PO 600 less 200 paid
+        self.assertEqual(labels['Profit to date (not yet closed)'], 170)
+        self.assertEqual(labels['Inventory'], 300)
+
+    def test_pages_and_exports(self):
+        self.sale(2, 100, paid=200)
+        r = self.client.get(reverse('balance_sheet'))
+        self.assertContains(r, 'Assets equal liabilities plus equity')
+        r = self.client.get(reverse('income_statement'), {'start': '2000-01-01', 'end': '2100-01-01'})
+        self.assertContains(r, 'Gross profit')
+        self.assertContains(r, '>80<')                                       # 200 - 120
+        for view in ('balance_sheet', 'income_statement'):
+            for fmt, ctype in (('csv', 'text/csv'), ('excel', 'spreadsheetml'), ('pdf', 'application/pdf')):
+                with self.subTest(view=view, fmt=fmt):
+                    r = self.client.get(reverse(view), {'export': fmt})
+                    self.assertEqual(r.status_code, 200)
+                    self.assertIn(ctype, r['Content-Type'])
+        menu = self.client.get(reverse('index_page'))
+        self.assertContains(menu, reverse('income_statement'))
+        self.assertContains(menu, reverse('balance_sheet'))

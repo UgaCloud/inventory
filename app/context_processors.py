@@ -128,7 +128,9 @@ def app_menu(request):
                 {'label': 'Bank Transactions', 'url_name': 'banktransaction_list'},
                 {'label': 'Supplier Payments', 'url_name': 'supplier_payment_list'},
                 {'label': 'Payables', 'url_name': 'payables'},
-                {'label': 'Profit & Loss', 'url_name': 'financial_details'},
+                {'label': 'Profit & Loss', 'url_name': 'income_statement'},
+                {'label': 'Balance Sheet', 'url_name': 'balance_sheet'},
+                {'label': 'Profit Analysis', 'url_name': 'financial_details'},
                 {
                     'label': 'Accounting',
                     'children': [

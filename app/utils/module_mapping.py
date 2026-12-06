@@ -227,6 +227,8 @@ MENU_MODULE_MAP = {
     'journal_entry_edit': 16,
     'journal_entry_delete': 16,
     'trial_balance': 16,
+    'balance_sheet': 16,
+    'income_statement': 16,
     'supplier_statement': 16,
     'close_day': 16,
     'daily_cash_list': 16,

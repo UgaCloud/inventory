@@ -496,3 +496,106 @@ def save_manual_entry(lines, date, reference='', description='', user='', entry=
     JournalLine.objects.bulk_create([JournalLine(entry=entry, account=a, debit=d, credit=c, memo=m)
                                      for a, d, c, m in clean])
     return entry
+
+
+# ── Financial statements ─────────────────────────────────────────────────
+
+REVENUE_KEYS = ('sales', 'sales_returns')
+COST_OF_SALES_KEYS = ('cogs', 'stock_adjustments')
+
+
+def _party_split(acc, as_of, party):
+    """Positive and negative per-party totals of a receivable / payable account, in its normal direction."""
+    from app.models.accounting import JournalLine
+    lines = JournalLine.objects.filter(account=acc)
+    if as_of:
+        lines = lines.filter(entry__date__lte=as_of)
+    owed = advance = D0
+    for row in lines.values(party).annotate(d=Sum('debit'), c=Sum('credit')):
+        amount = signed_balance(acc, row['d'] or D0, row['c'] or D0)
+        if amount > 0:
+            owed += amount
+        else:
+            advance -= amount
+    return owed, advance
+
+
+def income_statement(start=None, end=None, store=None):
+    """Profit and loss from the journal: revenue, cost of sales, gross profit, expenses, other income, net profit.
+    Each section: {'title', 'rows': [{'account', 'amount'}], 'total'}."""
+    from app.models.accounting import Account
+    totals = account_balances(as_of=end, start=start, store=store)
+    sections = {k: [] for k in ('revenue', 'cost', 'expenses', 'other')}
+    for acc in Account.objects.filter(pk__in=totals.keys(), type__in=('INCOME', 'EXPENSE')).order_by('code'):
+        amount = signed_balance(acc, *totals[acc.pk])
+        if not amount:
+            continue
+        if acc.system_key in REVENUE_KEYS:
+            key = 'revenue'
+        elif acc.system_key in COST_OF_SALES_KEYS:
+            key = 'cost'
+        else:
+            key = 'expenses' if acc.type == 'EXPENSE' else 'other'
+        sections[key].append(dict(account=acc, amount=amount))
+    sum_ = lambda k: sum((r['amount'] for r in sections[k]), D0)
+    revenue, cost, expenses, other = sum_('revenue'), sum_('cost'), sum_('expenses'), sum_('other')
+    gross = revenue - cost
+    net = gross - expenses + other
+    return {
+        'sections': [
+            dict(key='revenue', title='Revenue', rows=sections['revenue'], total=revenue, total_label='Net sales'),
+            dict(key='cost', title='Cost of sales', rows=sections['cost'], total=cost,
+                 total_label='Total cost of sales'),
+            dict(key='expenses', title='Operating expenses', rows=sections['expenses'], total=expenses,
+                 total_label='Total expenses'),
+            dict(key='other', title='Other income', rows=sections['other'], total=other,
+                 total_label='Total other income'),
+        ],
+        'revenue': revenue, 'cost': cost, 'gross_profit': gross, 'expenses': expenses, 'other_income': other,
+        'net_profit': net,
+        'gross_margin': (gross / revenue * 100) if revenue else None,
+        'net_margin': (net / revenue * 100) if revenue else None,
+    }
+
+
+def balance_sheet(as_of=None):
+    """Assets = liabilities + equity on `as_of`. Customers in credit and suppliers paid in advance are
+    shown on the other side; profit not yet closed to retained earnings is part of equity."""
+    from app.models.accounting import Account
+    totals = account_balances(as_of)
+    sides = {'ASSET': [], 'LIABILITY': [], 'EQUITY': []}
+    earnings = D0
+    for acc in Account.objects.filter(pk__in=totals.keys()).order_by('code'):
+        debit, credit = totals[acc.pk]
+        if acc.type in ('INCOME', 'EXPENSE'):
+            earnings += credit - debit
+            continue
+        if acc.system_key == 'receivables':
+            owed, advance = _party_split(acc, as_of, 'customer')
+            sides['ASSET'].append(dict(account=acc, amount=owed))
+            if advance:
+                sides['LIABILITY'].append(dict(account=acc, amount=advance, label='Customer credit (paid in advance)'))
+            continue
+        if acc.system_key == 'payables':
+            owed, advance = _party_split(acc, as_of, 'supplier')
+            sides['LIABILITY'].append(dict(account=acc, amount=owed))
+            if advance:
+                sides['ASSET'].append(dict(account=acc, amount=advance, label='Advances to suppliers'))
+            continue
+        amount = signed_balance(acc, debit, credit)
+        if amount:
+            sides[acc.type].append(dict(account=acc, amount=amount))
+    if earnings:
+        sides['EQUITY'].append(dict(account=None, amount=earnings, label='Profit to date (not yet closed)'))
+    for rows in sides.values():
+        rows[:] = [r for r in rows if r['amount']]
+        for r in rows:
+            r.setdefault('label', r['account'].name if r['account'] else '')
+    total = {k: sum((r['amount'] for r in rows), D0) for k, rows in sides.items()}
+    return {
+        'assets': sides['ASSET'], 'liabilities': sides['LIABILITY'], 'equity': sides['EQUITY'],
+        'total_assets': total['ASSET'], 'total_liabilities': total['LIABILITY'], 'total_equity': total['EQUITY'],
+        'total_liabilities_equity': total['LIABILITY'] + total['EQUITY'],
+        'balanced': total['ASSET'] == total['LIABILITY'] + total['EQUITY'],
+        'earnings': earnings,
+    }

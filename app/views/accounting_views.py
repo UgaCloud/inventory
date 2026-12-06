@@ -199,3 +199,84 @@ def trial_balance_view(request):
     as_of, as_of_s = _date(request, 'as_of')
     return render(request, 'finance/accounting/trial_balance.html',
                   dict(accounting.trial_balance(as_of), as_of_s=as_of_s))
+
+
+# ── Financial statements ─────────────────────────────────────────────────
+
+def _export(request, report):
+    from app.views.reports import profit_export as px
+    fmt = request.GET.get('export')
+    if fmt == 'csv':
+        return px._csv(report)
+    if fmt == 'excel':
+        return px._excel(report)
+    from app.models.organization import OrganizationSetting
+    org = OrganizationSetting.objects.first()
+    name = org.organization_name if org and org.organization_name not in ('', 'None') else ''
+    return px._pdf(report, name)
+
+
+def _statement_report(title, subtitle, filename, rows, emphasis, notes=()):
+    return dict(title=title, subtitle=subtitle, filename=filename, sheet=title, notes=list(notes),
+                sections=[dict(title=title, columns=['Line', 'Amount (UGX)'], rows=rows, emphasis=set(emphasis))])
+
+
+@login_required
+def income_statement_view(request):
+    from app.models.products import StoreLocation
+    today = date.today()
+    start, start_s = _date(request, 'start')
+    end, end_s = _date(request, 'end')
+    start = start or today.replace(month=1, day=1)
+    end = end or today
+    store_id = request.GET.get('store') or ''
+    store = StoreLocation.objects.filter(pk=store_id).first() if store_id.isdigit() else None
+    data = accounting.income_statement(start, end, store)
+    if request.GET.get('export') in ('csv', 'excel', 'pdf'):
+        rows, emphasis = [], []
+        for s in data['sections']:
+            if not s['rows'] and s['key'] in ('other',):
+                continue
+            rows.append([s['title'], ''])
+            rows += [[f"    {r['account'].code} {r['account'].name}", round(r['amount'])] for r in s['rows']]
+            rows.append([s['total_label'], round(s['total'])])
+            emphasis.append(s['total_label'])
+            if s['key'] == 'cost':
+                rows.append(['Gross profit', round(data['gross_profit'])])
+                emphasis.append('Gross profit')
+        rows.append(['Net profit', round(data['net_profit'])])
+        emphasis.append('Net profit')
+        scope = f"{start:%d %b %Y} to {end:%d %b %Y}" + (f', {store.name}' if store else ', all stores')
+        return _export(request, _statement_report(
+            'Profit and Loss', scope, f'profit-and-loss-{start}-{end}', rows, emphasis,
+            ['From the journal: sales less returns, cost of goods at average purchase cost, and every expense.']))
+    params = request.GET.copy()
+    params.pop('export', None)
+    return render(request, 'finance/accounting/income_statement.html', dict(
+        data, start=start, end=end, store=store, stores=StoreLocation.objects.order_by('name'),
+        query=params.urlencode()))
+
+
+@login_required
+def balance_sheet_view(request):
+    as_of, as_of_s = _date(request, 'as_of')
+    as_of = as_of or date.today()
+    data = accounting.balance_sheet(as_of)
+    if request.GET.get('export') in ('csv', 'excel', 'pdf'):
+        rows, emphasis = [], []
+        for title, key, total_key, total_label in (
+                ('Assets', 'assets', 'total_assets', 'Total assets'),
+                ('Liabilities', 'liabilities', 'total_liabilities', 'Total liabilities'),
+                ('Equity', 'equity', 'total_equity', 'Total equity')):
+            rows.append([title, ''])
+            rows += [[f"    {r['label']}", round(r['amount'])] for r in data[key]]
+            rows.append([total_label, round(data[total_key])])
+            emphasis.append(total_label)
+        rows.append(['Total liabilities and equity', round(data['total_liabilities_equity'])])
+        emphasis.append('Total liabilities and equity')
+        return _export(request, _statement_report(
+            'Balance Sheet', f'On {as_of:%d %b %Y}', f'balance-sheet-{as_of}', rows, emphasis))
+    params = request.GET.copy()
+    params.pop('export', None)
+    return render(request, 'finance/accounting/balance_sheet.html', dict(data, as_of=as_of,
+                                                                          query=params.urlencode()))
