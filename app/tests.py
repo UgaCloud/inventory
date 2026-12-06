@@ -2508,3 +2508,38 @@ class ReceivablesTests(TestCase):
         self.assertContains(self.client.get(reverse('customer_detail', args=[self.jane.pk])),
                             reverse('customer_statement', args=[self.jane.pk]))
         self.assertContains(self.client.get(reverse('index_page')), reverse('receivables'))
+
+
+class ProfitExportTests(TestCase):
+    """The Financial Report's Export CSV / Excel / PDF buttons (app/views/reports/profit_export.py)."""
+
+    def setUp(self):
+        from app.models.expense import Expense, ExpenseCategory
+        self.user = User.objects.create_superuser('p', 'p@example.com', 'pw')
+        self.client.force_login(self.user)
+        store = StoreLocation.objects.create(name='Main')
+        Expense.objects.create(store=store, category=ExpenseCategory.objects.create(name='Rent'),
+                               amount=30000, user='p')
+        from django.utils import timezone
+        today = timezone.localdate()
+        self.q = {'date_range': f'{today:%Y}-01-01 - {today:%Y}-12-31'}
+        self.year = f'{today:%Y}'
+
+    def test_csv_has_statement_lines(self):
+        r = self.client.get(reverse('export_profit_report', args=['csv']), self.q)
+        self.assertEqual(r.status_code, 200)
+        text = r.content.decode('utf-8-sig')
+        self.assertIn('Expense: Rent,-30000', text)
+        self.assertIn('Net profit,-30000', text)
+        self.assertIn(f'filename="profit_and_loss_{self.year}0101_{self.year}1231.csv"', r['Content-Disposition'])
+
+    def test_excel_and_pdf(self):
+        import io
+        import openpyxl
+        r = self.client.get(reverse('export_profit_report', args=['excel']), self.q)
+        ws = openpyxl.load_workbook(io.BytesIO(r.content)).active
+        self.assertIn(('Net profit', -30000, '0.0%'), [row[:3] for row in ws.iter_rows(values_only=True)])
+        r = self.client.get(reverse('export_profit_report', args=['pdf']), self.q)
+        self.assertEqual(r['Content-Type'], 'application/pdf')
+        self.assertTrue(r.content.startswith(b'%PDF'))
+        self.assertEqual(self.client.get('/finance/reports/export/docx/').status_code, 404)

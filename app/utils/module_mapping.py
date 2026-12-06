@@ -130,6 +130,7 @@ MENU_MODULE_MAP = {
     'transfer_details': 8,
     'stock_adjustment_details': 8,
     'financial_details': 8,
+    'export_profit_report': 8,
     'productmaster_details': 8,
     'stocklocation_details': 8,
     'reorder_details': 8,

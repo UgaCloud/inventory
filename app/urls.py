@@ -25,7 +25,7 @@ from app.views.payables_views import (supplier_payment_list_view, delete_supplie
                                      supplier_statement_view, payables_view)
 from app.views.product_views import bulk_add_categories_view, download_category_template_view
 from app.views import compatibility_views as compat_views
-from .views.reports import sales_report_views, inventory_reports
+from .views.reports import sales_report_views, inventory_reports, profit_export
 from app.views import stock_adjustments
 from .views.roles_views import *
 from .views.user_views import *
@@ -297,6 +297,7 @@ urlpatterns = [
     path('transfer-details/', inventory_reports.transfer_details, name='transfer_details'),
     path('stock-adjustment-details/', inventory_reports.stockadj_details, name='stock_adjustment_details'),
     path('finance/reports/', inventory_reports.financial_details, name='financial_details'),
+    path('finance/reports/export/<str:format>/', profit_export.export_profit_report, name='export_profit_report'),
     path('productmaster-details/', inventory_reports.productmaster_details, name='productmaster_details'),
     path('stocklocation-details/', inventory_reports.stocklocation_details, name='stocklocation_details'),
     path('reorder-details/', inventory_reports.reorder_details, name='reorder_details'), 
