@@ -150,6 +150,14 @@ def sync_supplier_payment(payment):
         note=f'Paid to {payment.supplier}')])
 
 
+def sync_sales_return(ret):
+    """Money given back for returned goods (nothing when it reduced the debt or became credit)."""
+    _replace('sales_return', ret.pk, [dict(
+        store=ret.sale.store, date=ret.date, amount=-Decimal(ret.refund_amount or 0), transaction_type='REFUND',
+        reference=ret.reference, user=str(ret.user or ''), payment_method=ret.refund_method,
+        note=f'Refund for return {ret.reference} on {ret.sale.receipt_no}')])
+
+
 def sync_expense(expense):
     from app.models.expense import Expense
     _replace('expense', expense.pk, [dict(
@@ -191,7 +199,7 @@ def rebuild_all():
     from app.models.customers import Payment
     from app.models.expense import Expense
     from app.models.finance import BankTransaction, CashFlow
-    from app.models.transactions import PurchaseOrder, Sales
+    from app.models.transactions import PurchaseOrder, Sales, SalesReturn
     from app.models.suppliers import SupplierPayment
 
     Expense.objects.update(related_cashflow=None)
@@ -204,6 +212,7 @@ def rebuild_all():
         ('purchases', PurchaseOrder.objects.select_related('store', 'supplier', 'payment_method'), sync_purchase),
         ('supplier_payments', SupplierPayment.objects.select_related('store', 'supplier', 'payment_method'),
          sync_supplier_payment),
+        ('sales_returns', SalesReturn.objects.select_related('sale__store', 'refund_method'), sync_sales_return),
         ('expenses', Expense.objects.select_related('store', 'payment_method'), sync_expense),
         ('bank', BankTransaction.objects.select_related('store', 'bank_account'), sync_bank),
     ]:

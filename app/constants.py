@@ -80,6 +80,7 @@ CASHFLOW_SOURCES = [
         ('payment', 'Customer payment'),
         ('purchase', 'Purchase order'),
         ('supplier_payment', 'Supplier payment'),
+        ('sales_return', 'Sales return'),
         ('expense', 'Expense'),
         ('bank', 'Bank transaction'),
     ]

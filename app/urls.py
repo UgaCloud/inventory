@@ -20,6 +20,7 @@ from .views.human_resource_views import *
 from app.views.product_autocomplete import product_autocomplete
 from app.views.expense_views import *
 from app.views.finance_views import *
+from app.views.returns_views import sales_return_list_view, sales_return_create_view, sales_return_delete_view
 from app.views.receivables_views import receivables_view, customer_statement_view
 from app.views.payables_views import (supplier_payment_list_view, delete_supplier_payment_view,
                                      supplier_statement_view, payables_view)
@@ -168,6 +169,9 @@ urlpatterns = [
     path('product-autocomplete/', product_autocomplete, name='product_autocomplete'),
     path('product_autocomplete/', product_autocomplete, name='product_autocomplete'),
     path('sales/<int:pk>/cancel/', cancel_sale_view, name='cancel_sale'),
+    path('sales/returns/', sales_return_list_view, name='sales_return_list'),
+    path('sales/<int:sale_id>/return/', sales_return_create_view, name='sales_return_create'),
+    path('sales/returns/<int:pk>/delete/', sales_return_delete_view, name='sales_return_delete'),
 
     # API endpoints
     path('api/products/autocomplete/', product_autocomplete, name='product_autocomplete'),

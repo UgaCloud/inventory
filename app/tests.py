@@ -2543,3 +2543,141 @@ class ProfitExportTests(TestCase):
         self.assertEqual(r['Content-Type'], 'application/pdf')
         self.assertTrue(r.content.startswith(b'%PDF'))
         self.assertEqual(self.client.get('/finance/reports/export/docx/').status_code, 404)
+
+
+class SalesReturnTests(TestCase):
+    """Sales returns (app/services/sales_returns.py)."""
+
+    def setUp(self):
+        from app.models.customers import Customer
+        from app.models.finance import PaymentMethod
+        self.user = User.objects.create_superuser('rt', 'rt@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.carton = UnitOfMeasure.objects.create(name='Carton', abbreviation='ctn')
+        self.p = Product.objects.create(name='Sugar')
+        ProductUnitPrice.objects.create(product=self.p, unit=self.piece, conversion_factor=1, price=100)
+        ProductUnitPrice.objects.create(product=self.p, unit=self.carton, conversion_factor=10, price=1000)
+        self.store = StoreLocation.objects.create(name='Alpha')
+        Inventory.objects.create(product=self.p, store=self.store, quantity_in_stock=100)
+        InventoryBatch.objects.create(product=self.p, store=self.store, quantity=100, remaining_quantity=100,
+                                      unit_cost=50)
+        self.cash = PaymentMethod.objects.create(name='Cash', is_default=True)
+        self.jane = Customer.objects.create(name='Jane')
+
+    def sale(self, paid, customer=True, cartons=3):
+        total = cartons * 1000
+        s = Sales.objects.create(store=self.store, recorded_by=self.user, total_amount=total, amount_paid=paid,
+                                 balance=total - paid, payment_method=self.cash,
+                                 customer=self.jane if customer else None)
+        self.item = SalesItem.objects.create(order=s, product=self.p, unit=self.carton, quantity=cartons,
+                                             sale_price=1000)
+        if customer and paid:                            # what recording a sale writes for the payment
+            from app.models.customers import Payment
+            Payment.objects.create(customer=self.jane, amount=paid, payment_method=self.cash,
+                                   reference=s.receipt_no)
+        return s
+
+    def stock(self):
+        return Inventory.objects.get(product=self.p, store=self.store).quantity_in_stock
+
+    def ret(self, sale, qty, restock=True, **kw):
+        from app.services.sales_returns import create_return
+        kw.setdefault('refund_method', self.cash)
+        return create_return(sale, [(self.item, qty, restock)], user='rt', **kw)
+
+    def test_paid_sale_refund_puts_stock_back(self):
+        from app.models.finance import CashFlow
+        sale = self.sale(paid=3000)
+        self.assertEqual(self.stock(), 70)
+        r = self.ret(sale, 1)
+        self.assertEqual((r.total, r.applied_to_sale, r.refund_amount, r.credit_amount), (1000, 0, 1000, 0))
+        self.assertEqual(self.stock(), 80)
+        self.assertTrue(StockMovement.objects.filter(transaction_type='Returned', quantity=10).exists())
+        cf = CashFlow.objects.get(source='sales_return')
+        self.assertEqual((cf.amount, cf.transaction_type), (-1000, 'REFUND'))
+        self.jane.refresh_from_db()
+        self.assertEqual(self.jane.balance, 0)          # ledger: -1000 return, +1000 refund
+
+    def test_unpaid_sale_return_reduces_what_is_owed(self):
+        from app.models.finance import CashFlow
+        sale = self.sale(paid=1000)                      # owes 2000
+        r = self.ret(sale, 1)
+        sale.refresh_from_db()
+        self.assertEqual((r.applied_to_sale, r.refund_amount, sale.balance), (1000, 0, 1000))
+        self.assertFalse(CashFlow.objects.filter(source='sales_return').exists())
+        self.jane.refresh_from_db()
+        self.assertEqual(self.jane.balance, 1000)
+
+    def test_rest_kept_as_credit_and_damaged_not_restocked(self):
+        sale = self.sale(paid=2500)                      # owes 500
+        r = self.ret(sale, 2, restock=False, settle='credit')
+        self.assertEqual((r.applied_to_sale, r.refund_amount, r.credit_amount), (500, 0, 1500))
+        self.assertEqual(self.stock(), 70)
+        self.jane.refresh_from_db()
+        self.assertEqual(self.jane.balance, -1500)
+
+    def test_limits(self):
+        from django.core.exceptions import ValidationError
+        sale = self.sale(paid=3000)
+        self.ret(sale, 2)
+        with self.assertRaises(ValidationError):
+            self.ret(sale, 2)                            # only 1 left
+        walk_in = self.sale(paid=3000, customer=False)
+        with self.assertRaises(ValidationError):
+            self.ret(walk_in, 1, settle='credit')        # no customer to hold credit
+        with self.assertRaises(ValidationError):
+            self.ret(walk_in, 1, refund_method=None)
+
+    def test_delete_undoes_everything(self):
+        from app.models.customers import CustomerLedger
+        from app.models.finance import CashFlow
+        from app.services.sales_returns import delete_return
+        sale = self.sale(paid=1500)
+        r = self.ret(sale, 2)                            # 1500 off the sale, 500 refunded
+        delete_return(r)
+        sale.refresh_from_db()
+        self.jane.refresh_from_db()
+        self.assertEqual((self.stock(), sale.balance, self.jane.balance), (70, 1500, 1500))
+        self.assertFalse(CashFlow.objects.filter(source='sales_return').exists())
+        self.assertFalse(CustomerLedger.objects.filter(description__contains='return').exists())
+
+    def test_profit_nets_out_returns(self):
+        from django.utils import timezone
+        from app.services.profit import profit_and_loss
+        sale = self.sale(paid=3000)
+        self.ret(sale, 1)                                # restocked: revenue -1000, cost -500
+        self.ret(sale, 1, restock=False)                 # damaged: revenue -1000, cost stays
+        po = PurchaseOrder.objects.create(supplier=Supplier.objects.create(name='S'), store=self.store,
+                                          status='PENDING', recorded_by='rt')
+        PurchaseOrderItem.objects.create(order=po, product=self.p, unit=self.carton, quantity=1, unit_cost=500)
+        today = timezone.localdate()
+        pnl = profit_and_loss(today, today)
+        self.assertEqual((pnl['total_revenue'], pnl['total_returns'], pnl['total_cogs']), (1000, 2000, 1000))
+
+    def test_ledger_rebuild_keeps_returns(self):
+        from django.core.management import call_command
+        sale = self.sale(paid=3000)
+        self.ret(sale, 1, settle='credit')               # nothing owed: 1000 credit
+        call_command('rebuild_customer_ledgers', stdout=__import__('io').StringIO())
+        self.jane.refresh_from_db()
+        self.assertEqual(self.jane.balance, -1000)
+
+    def test_pages_and_guards(self):
+        sale = self.sale(paid=3000)
+        self.assertEqual(self.client.get(reverse('sales_return_create', args=[sale.pk])).status_code, 200)
+        r = self.client.post(reverse('sales_return_create', args=[sale.pk]), {
+            f'qty_{self.item.pk}': '1', f'restock_{self.item.pk}': 'on', 'settle': 'refund',
+            'refund_method': self.cash.pk, 'date': '', 'reason': 'Torn bag'})
+        self.assertRedirects(r, reverse('sales_detail', args=[sale.pk]), fetch_redirect_response=False)
+        self.assertEqual(self.stock(), 80)
+        self.assertContains(self.client.get(reverse('sales_return_list')), 'Torn bag')
+        self.assertContains(self.client.get(reverse('sales_detail', args=[sale.pk])), 'RET')
+        self.assertRedirects(self.client.get(reverse('sales_return_list'), {'receipt': sale.receipt_no}),
+                             reverse('sales_return_create', args=[sale.pk]), fetch_redirect_response=False)
+        # a sale with returns can't be cancelled or deleted
+        self.client.post(reverse('cancel_sale', args=[sale.pk]), {'reason': 'x'})
+        self.client.post(reverse('sales_delete_view', args=[sale.pk]))
+        sale.refresh_from_db()
+        self.assertFalse(sale.is_cancelled)
+        self.assertEqual(self.stock(), 80)

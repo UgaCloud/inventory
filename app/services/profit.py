@@ -64,24 +64,36 @@ def profit_and_loss(start_date, end_date, store_id=None):
         expense_filter['store_id'] = store_id
 
     # One row per product per month: everything below is derived from these
+    totals = defaultdict(lambda: ZERO)
     lines = list(SalesItem.objects.filter(**sale_filter)
                  .values('product_id', 'product__name', 'product__sku',
                          'product__category_id', 'product__category__name',
                          month=TruncMonth('order__sale_date'))
                  .annotate(revenue=Sum(REVENUE), qty=Sum('base_quantity')))
+    # Returns dated in the period: revenue back out, and the cost of the units
+    # put back in stock (damaged goods stay a cost)
+    from app.models.transactions import SalesReturnItem
+    return_filter = {'sales_return__date__range': [start_date, end_date]}
+    if store_id:
+        return_filter['sales_return__sale__store_id'] = store_id
+    for r in (SalesReturnItem.objects.filter(**return_filter)
+              .values('product_id', 'product__name', 'product__sku', 'product__category_id',
+                      'product__category__name', 'restock', month=TruncMonth('sales_return__date'))
+              .annotate(amount=Sum('amount'), base=Sum('base_quantity'))):
+        lines.append(dict(r, revenue=-(r['amount'] or 0), qty=-(r['base'] or 0),
+                          cogs_qty=-(r['base'] or 0) if r['restock'] else 0))
+        totals['returns'] += Decimal(r['amount'] or 0)
     costs = unit_costs({l['product_id'] for l in lines}, end_date)
 
     months = {m: defaultdict(lambda: ZERO) for m in _month_keys(start_date, end_date)}
     categories = {}
     products = {}
     uncosted_ids = set()
-    totals = defaultdict(lambda: ZERO)
-
     for l in lines:
         revenue = Decimal(l['revenue'] or 0)
         qty = l['qty'] or 0
         cost = costs.get(l['product_id'])
-        cogs = cost * qty if cost is not None else ZERO
+        cogs = cost * l.get('cogs_qty', qty) if cost is not None else ZERO
         if cost is None and revenue:
             uncosted_ids.add(l['product_id'])
             totals['uncosted_revenue'] += revenue
@@ -147,6 +159,7 @@ def profit_and_loss(start_date, end_date, store_id=None):
 
     return {
         'total_revenue': totals['revenue'],
+        'total_returns': totals['returns'],
         'total_cogs': totals['cogs'],
         'gross_profit': gross,
         'gross_margin': _pct(gross, totals['revenue']),

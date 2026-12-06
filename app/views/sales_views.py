@@ -265,8 +265,19 @@ def sales_detail_view(request, pk):
         'sale': sale,
         'items': items,
         'stock_movements': stock_movements,
+        'returns': sale.returns.prefetch_related('items__product', 'items__sale_item__unit'),
     }
     return render(request, 'sales/sales_detail.html', context)
+
+
+def _block_if_returned(request, sale, action):
+    """A sale with returns keeps its lines and totals: returns were measured against them."""
+    refs = list(sale.returns.values_list('reference', flat=True))
+    if refs:
+        messages.error(request, f"Sale #{sale.receipt_no} can't be {action}: it has returns ({', '.join(refs)}). "
+                                f"Delete the returns first, or record a further return instead.")
+        return True
+    return False
 
 
 @login_required
@@ -277,6 +288,8 @@ def sales_update_view(request, pk):
     if sale.is_cancelled:
         messages.error(request, f"Cannot update cancelled sale #{sale.receipt_no}.")
         return redirect('sales_list')
+    if _block_if_returned(request, sale, 'edited'):
+        return redirect('sales_detail', pk=pk)
     
     if request.method == 'POST':
         form = SalesForm(request.POST, instance=sale)
@@ -406,6 +419,8 @@ def sales_delete_view(request, pk):
     if sale.is_cancelled:
         messages.error(request, f"Sale #{sale.receipt_no} is cancelled and cannot be deleted.")
         return redirect('sales_detail', pk=pk)
+    if _block_if_returned(request, sale, 'deleted'):
+        return redirect('sales_detail', pk=pk)
 
     receipt_no = sale.receipt_no
     with transaction.atomic():
@@ -427,6 +442,9 @@ def cancel_sale_view(request, pk):
         messages.warning(request, f"Sale #{sale.receipt_no} is already cancelled.")
         return redirect('sales_list')
     
+    if _block_if_returned(request, sale, 'cancelled'):
+        return redirect('sales_detail', pk=pk)
+
     if request.method == 'POST':
         reason = request.POST.get('reason', '').strip()
         

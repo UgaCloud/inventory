@@ -54,7 +54,11 @@ def build_report(start, end, store=None):
         expenses = expenses.filter(store=store)
     by_category = (expenses.values('category__name').annotate(t=Sum('amount')).order_by('-t'))
 
-    statement = [
+    statement = []
+    if pnl.get('total_returns'):
+        statement += [['Gross sales', _money(pnl['total_revenue'] + pnl['total_returns']), ''],
+                      ['Less: sales returns', -_money(pnl['total_returns']), '']]
+    statement += [
         ['Sales revenue', _money(pnl['total_revenue']), ''],
         ['Cost of goods sold', -_money(pnl['total_cogs']), _pct(pnl['cogs_ratio'])],
         ['Gross profit', _money(pnl['gross_profit']), _pct(pnl['gross_margin'])],
@@ -85,7 +89,8 @@ def build_report(start, end, store=None):
     if pnl['uncosted_revenue']:
         notes.append(f"UGX {_money(pnl['uncosted_revenue']):,} of revenue is from {pnl['uncosted_products']} "
                      f"product(s) with no purchase cost, counted at zero cost: profit is overstated by up to that amount.")
-    notes.append('Cancelled sales are excluded. Cost of goods sold uses average purchase cost per base unit.')
+    notes.append('Cancelled sales are excluded; returns count in the month they were made. '
+                 'Cost of goods sold uses average purchase cost per base unit.')
 
     return {
         'title': 'Profit and Loss',

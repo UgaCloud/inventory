@@ -92,6 +92,9 @@ MENU_MODULE_MAP = {
     'sales_update_view': 4,
     'sales_delete_view': 4,
     'cancel_sale': 4,
+    'sales_return_list': 4,
+    'sales_return_create': 4,
+    'sales_return_delete': 4,
     
     # Staff/HR - Module 5
     'employee_page': 5,

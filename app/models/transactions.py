@@ -329,6 +329,8 @@ class Sales(models.Model):
         
         if self.is_cancelled:
             return False, "Sale is already cancelled"
+        if self.pk and self.returns.exists():
+            return False, "Sale has returns: delete them before cancelling the sale"
         
         try:
             with transaction.atomic():
@@ -1374,3 +1376,52 @@ class StockAdjustmentItem(models.Model):
 
 
 
+
+
+class SalesReturn(models.Model):
+    """
+    Goods brought back from a sale (app/services/sales_returns.py).
+
+    The value of the goods (total) is settled in this order: first it
+    reduces what is still owed on the sale (applied_to_sale), then it is
+    given back in money (refund_amount, refund_method) or, for a named
+    customer, kept as credit on their account (credit_amount).
+    """
+    sale = models.ForeignKey('app.Sales', on_delete=models.PROTECT, related_name='returns')
+    reference = models.CharField(max_length=30, unique=True)
+    date = models.DateField(default=timezone.localdate)
+    reason = models.TextField(blank=True, default='')
+    total = models.DecimalField(max_digits=14, decimal_places=0, default=0)
+    applied_to_sale = models.DecimalField(max_digits=14, decimal_places=0, default=0)
+    refund_amount = models.DecimalField(max_digits=14, decimal_places=0, default=0)
+    refund_method = models.ForeignKey('app.PaymentMethod', on_delete=models.RESTRICT, null=True, blank=True,
+                                      related_name='sales_returns')
+    credit_amount = models.DecimalField(max_digits=14, decimal_places=0, default=0)
+    user = models.CharField(max_length=150, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-date', '-id']
+        # Some databases still have an unused, empty app_salesreturn table
+        # from older code; a separate name avoids clashing with it
+        db_table = 'app_sales_return'
+
+    def __str__(self):
+        return f'{self.reference} ({self.sale.receipt_no})'
+
+
+class SalesReturnItem(models.Model):
+    sales_return = models.ForeignKey(SalesReturn, on_delete=models.CASCADE, related_name='items')
+    sale_item = models.ForeignKey('app.SalesItem', on_delete=models.PROTECT, related_name='returned')
+    product = models.ForeignKey('app.Product', on_delete=models.PROTECT)
+    quantity = models.PositiveIntegerField()             # in the sale line's unit
+    base_quantity = models.PositiveIntegerField()        # base units
+    unit_price = models.DecimalField(max_digits=10, decimal_places=0)
+    amount = models.DecimalField(max_digits=14, decimal_places=0)
+    restock = models.BooleanField(default=True, help_text='Put back into stock (untick for damaged goods).')
+
+    class Meta:
+        db_table = 'app_sales_return_item'
+
+    def __str__(self):
+        return f'{self.sales_return.reference}: {self.quantity} x {self.product}'
