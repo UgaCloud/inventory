@@ -173,6 +173,8 @@ MENU_MODULE_MAP = {
     'customer_add_payment': 13,
     'customer_ledger_list': 13,
     'customer_payment_list': 13,
+    'receivables': 13,
+    'customer_statement': 13,
     'customer_ledger_detail': 13,
     'create_customer_ajax': 13,
     

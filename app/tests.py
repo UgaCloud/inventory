@@ -2416,3 +2416,95 @@ class SupplierPayablesTests(TestCase):
         self.pay(10000)
         rebuild_all()
         self.assertEqual(CashFlow.objects.filter(source='supplier_payment').count(), 1)
+
+
+class ReceivablesTests(TestCase):
+    """Debtor aging and customer statements (app/services/receivables.py)."""
+
+    def setUp(self):
+        from app.models.customers import Customer
+        from app.models.finance import PaymentMethod
+        self.user = User.objects.create_superuser('r', 'r@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.store = StoreLocation.objects.create(name='Main')
+        self.other_store = StoreLocation.objects.create(name='Branch')
+        self.cash = PaymentMethod.objects.create(name='Cash', is_default=True)
+        self.jane = Customer.objects.create(name='Jane', phone='0700')
+        self.s1 = self.sale(40000, days_ago=100)
+        self.s2 = self.sale(25000, days_ago=45)
+        self.s3 = self.sale(10000, days_ago=5, store=self.other_store)
+
+    def sale(self, total, days_ago=0, store=None, customer='jane', paid=0):
+        from datetime import timedelta
+        from django.utils import timezone
+        from app.models.customers import CustomerLedger
+        s = Sales.objects.create(store=store or self.store, recorded_by=self.user, total_amount=total,
+                                 amount_paid=paid, balance=total - paid,
+                                 customer=self.jane if customer == 'jane' else customer)
+        day = timezone.localdate() - timedelta(days=days_ago)
+        Sales.objects.filter(pk=s.pk).update(sale_date=day)
+        CustomerLedger.objects.filter(description=f'Sale (Receipt: {s.receipt_no})').update(
+            date=timezone.make_aware(timezone.datetime.combine(day, timezone.datetime.min.time())))
+        s.refresh_from_db()
+        return s
+
+    def pay(self, amount):
+        from app.services.customer_transactions import allocate_bulk_payment_to_sales
+        return allocate_bulk_payment_to_sales(self.jane, amount, self.cash, store=self.store)
+
+    def test_aging_buckets_by_sale_age(self):
+        from app.services.receivables import receivables_aging
+        row = receivables_aging()['rows'][0]
+        self.assertEqual(row['buckets'], {'0_30': 10000, '31_60': 25000, '61_90': 0, '90_plus': 40000})
+        self.assertEqual((row['owed_on_sales'], row['balance'], row['credit'], row['oldest']), (75000, 75000, 0, 100))
+
+    def test_payment_reduces_oldest_and_cancelled_sales_are_left_out(self):
+        from app.services.receivables import receivables_aging
+        self.pay(50000)                                # clears s1 (40k), 10k off s2
+        Sales.objects.filter(pk=self.s3.pk).update(is_cancelled=True)
+        row = receivables_aging()['rows'][0]
+        self.assertEqual(row['buckets']['90_plus'], 0)
+        self.assertEqual(row['buckets']['31_60'], 15000)
+        self.assertEqual(row['owed_on_sales'], 15000)
+
+    def test_unallocated_payment_shows_as_credit(self):
+        from app.models.customers import Payment
+        from app.services.receivables import receivables_aging
+        Payment.objects.create(customer=self.jane, amount=5000, payment_method=self.cash, store=self.store)
+        row = receivables_aging()['rows'][0]
+        self.assertEqual((row['owed_on_sales'], row['credit'], row['balance']), (75000, 5000, 70000))
+
+    def test_store_filter_and_walk_in_row(self):
+        from app.services.receivables import receivables_aging
+        self.sale(3000, customer=None)
+        rows = receivables_aging(store=self.other_store)['rows']
+        self.assertEqual([(r['customer'], r['owed_on_sales']) for r in rows], [(self.jane, 10000)])
+        names = {(r['customer'].name if r['customer'] else None): r['owed_on_sales'] for r in receivables_aging()['rows']}
+        self.assertEqual(names, {'Jane': 75000, None: 3000})
+
+    def test_statement_running_and_opening_balance(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from app.services.receivables import customer_statement
+        self.pay(30000)
+        st = customer_statement(self.jane)
+        self.assertEqual([l['balance'] for l in st['lines']], [40000, 65000, 75000, 45000])
+        self.assertEqual(st['closing'], self.jane.__class__.objects.get(pk=self.jane.pk).balance)
+        st = customer_statement(self.jane, start=timezone.localdate() - timedelta(days=50),
+                                end=timezone.localdate() - timedelta(days=1))
+        self.assertEqual(st['opening'], 40000)
+        self.assertEqual([l['debit'] for l in st['lines']], [25000, 10000])
+        self.assertEqual(st['closing'], 75000)
+
+    def test_pages(self):
+        self.pay(1000)
+        r = self.client.get(reverse('receivables'))
+        self.assertContains(r, 'Jane')
+        self.assertContains(r, '39,000')
+        self.assertEqual(self.client.get(reverse('receivables'), {'store': self.other_store.pk}).status_code, 200)
+        r = self.client.get(reverse('customer_statement', args=[self.jane.pk]), {'start': '2020-01-01'})
+        self.assertContains(r, 'Opening balance')
+        self.assertContains(r, self.s1.receipt_no)
+        self.assertContains(self.client.get(reverse('customer_detail', args=[self.jane.pk])),
+                            reverse('customer_statement', args=[self.jane.pk]))
+        self.assertContains(self.client.get(reverse('index_page')), reverse('receivables'))

@@ -20,6 +20,7 @@ from .views.human_resource_views import *
 from app.views.product_autocomplete import product_autocomplete
 from app.views.expense_views import *
 from app.views.finance_views import *
+from app.views.receivables_views import receivables_view, customer_statement_view
 from app.views.payables_views import (supplier_payment_list_view, delete_supplier_payment_view,
                                      supplier_statement_view, payables_view)
 from app.views.product_views import bulk_add_categories_view, download_category_template_view
@@ -222,6 +223,8 @@ urlpatterns = [
     path('customers/<int:pk>/delete/', customer_delete_view, name='customer_delete'),
     path('customers/<int:pk>/add-payment/', record_customer_payment_view, name='customer_add_payment'),
     path('customers/payments/', customer_payment_list_view, name='customer_payment_list'),
+    path('customers/receivables/', receivables_view, name='receivables'),
+    path('customers/<int:pk>/statement/', customer_statement_view, name='customer_statement'),
     path('customers/ledgers/', customer_ledger_list_view, name='customer_ledger_list'),
     path('customers/ledgers/<int:ledger_id>/', customer_ledger_detail_view, name='customer_ledger_detail'),
 

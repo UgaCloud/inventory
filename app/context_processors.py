@@ -107,6 +107,7 @@ def app_menu(request):
                     'children': [
                         {'label': 'Manage Customers', 'url_name': 'customer_list'},
                         {'label': 'Payments', 'url_name': 'customer_payment_list'},
+                        {'label': 'Receivables', 'url_name': 'receivables'},
                         {'label': 'Customer Ledgers', 'url_name': 'customer_ledger_list'},
                     ],
                 },

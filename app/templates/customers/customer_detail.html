@@ -11,6 +11,9 @@
         </div>
     </div>
     <div class="page-btn">
+        <a href="{% url 'customer_statement' customer.pk %}" class="btn btn-outline-primary me-2">
+            <i class="ti ti-file-text me-1"></i>Statement
+        </a>
         <button class="btn btn-primary me-2" data-bs-toggle="modal" data-bs-target="#edit-customer-modal">
             <i class="ti ti-edit me-1"></i>Edit Customer
         </button>
