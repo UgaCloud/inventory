@@ -2690,3 +2690,159 @@ class ProfitAndLossMenuTests(TestCase):
         self.assertContains(r, 'Profit &amp; Loss')
         self.assertContains(r, reverse('financial_details'))
         self.assertEqual(self.client.get(reverse('financial_details')).status_code, 200)
+
+
+class AccountingTests(TestCase):
+    """Double-entry postings (app/services/accounting.py)."""
+
+    def setUp(self):
+        from app.models.customers import Customer
+        from app.models.finance import PaymentMethod
+        self.user = User.objects.create_superuser('ac', 'ac@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.p = Product.objects.create(name='Sugar')
+        ProductUnitPrice.objects.create(product=self.p, unit=self.piece, conversion_factor=1, price=100)
+        self.store = StoreLocation.objects.create(name='Main')
+        self.cash = PaymentMethod.objects.create(name='Cash', is_default=True)
+        self.momo = PaymentMethod.objects.create(name='Mobile Money')
+        self.jane = Customer.objects.create(name='Jane')
+        self.supplier = Supplier.objects.create(name='Acme')
+        # 10 received at 60 each: cost 60 per piece
+        self.po = PurchaseOrder.objects.create(supplier=self.supplier, store=self.store, status='RECEIVED',
+                                               recorded_by='ac', total_cost=600, amount_paid=200,
+                                               payment_method=self.cash)
+        PurchaseOrderItem.objects.create(order=self.po, product=self.p, unit=self.piece, quantity=10, unit_cost=60)
+        # Stock on hand without an opening-stock posting, so inventory starts at the 600 received
+        inv = Inventory.objects.create(product=self.p, store=self.store, quantity_in_stock=0)
+        Inventory.objects.filter(pk=inv.pk).update(quantity_in_stock=10)
+
+    def bal(self, key_or_account):
+        from app.services import accounting as A
+        acc = A.account(key_or_account) if isinstance(key_or_account, str) else key_or_account
+        d, c = A.account_balances().get(acc.pk, (0, 0))
+        return A.signed_balance(acc, d, c)
+
+    def balanced(self):
+        from app.services.accounting import trial_balance
+        tb = trial_balance()
+        self.assertTrue(tb['balanced'], tb)
+        return tb
+
+    def sale(self, qty, price, paid, customer=None, method=None):
+        s = Sales.objects.create(store=self.store, recorded_by=self.user, total_amount=qty * price, amount_paid=paid,
+                                 balance=qty * price - paid, payment_method=method or self.cash, customer=customer)
+        SalesItem.objects.create(order=s, product=self.p, unit=self.piece, quantity=qty, sale_price=price)
+        return s
+
+    def test_purchase_and_supplier_payment(self):
+        from app.services import accounting as A
+        from app.services.payables import record_supplier_payment
+        self.assertEqual(self.bal('inventory'), 600)
+        self.assertEqual(self.bal('payables'), 400)
+        self.assertEqual(self.bal(A.method_account(self.cash)), -200)
+        record_supplier_payment(self.supplier, 400, self.momo, store=self.store)
+        self.assertEqual(self.bal('payables'), 0)
+        self.assertEqual(self.bal(A.method_account(self.momo)), -400)
+        self.balanced()
+
+    def test_credit_sale_cost_and_later_payment(self):
+        from app.services import accounting as A
+        from app.services.customer_transactions import allocate_bulk_payment_to_sales
+        self.sale(4, 100, paid=100, customer=self.jane)
+        self.assertEqual(self.bal('sales'), 400)
+        self.assertEqual(self.bal('cogs'), 240)                  # 4 x 60
+        self.assertEqual(self.bal('inventory'), 360)
+        self.assertEqual(self.bal('receivables'), 300)
+        allocate_bulk_payment_to_sales(self.jane, 300, self.momo, store=self.store)
+        self.assertEqual(self.bal('receivables'), 0)
+        self.assertEqual(self.bal(A.method_account(self.momo)), 300)
+        self.assertEqual(self.bal(A.method_account(self.cash)), -100)   # -200 PO + 100 at sale
+        ar_lines = A.account('receivables').lines.exclude(customer=self.jane)
+        self.assertFalse(ar_lines.exists())                     # every receivable line names Jane
+        self.balanced()
+
+    def test_cancelled_sale_reverses(self):
+        s = self.sale(2, 100, paid=200)
+        s.cancel_sale(self.user, 'mistake')
+        for key, expected in (('sales', 0), ('receivables', 0), ('cogs', 0), ('inventory', 600)):
+            self.assertEqual(self.bal(key), expected, key)
+        self.balanced()
+
+    def test_return_expense_bank_adjustment_opening(self):
+        from app.models.expense import Expense, ExpenseCategory
+        from app.models.finance import BankAccount, BankTransaction
+        from app.services import accounting as A
+        from app.services.sales_returns import create_return
+        s = self.sale(3, 100, paid=300)
+        create_return(s, [(s.items.first(), 1, True)], refund_method=self.cash)
+        self.assertEqual(self.bal('sales_returns'), -100)       # contra income: a debit balance
+        self.assertEqual(self.bal('cogs'), 120)                 # 180 - 60 put back
+        rent = ExpenseCategory.objects.create(name='Rent')
+        Expense.objects.create(store=self.store, category=rent, amount=50, user='ac', payment_method=None)
+        self.assertEqual(self.bal(A.expense_account(rent)), 50)
+        self.assertEqual(self.bal('cash_unrecorded'), -50)
+        bank = BankAccount.objects.create(name='Main', account_number='1', bank_name='X', opening_balance=1000)
+        BankTransaction.objects.create(bank_account=bank, store=self.store, amount=150, transaction_type='DEPOSIT',
+                                       money_source='TILL', user='ac')
+        BankTransaction.objects.create(bank_account=bank, store=self.store, amount=500, transaction_type='DEPOSIT',
+                                       money_source='EXTERNAL', user='ac')
+        BankTransaction.objects.create(bank_account=bank, store=self.store, amount=5, transaction_type='CHARGE',
+                                       user='ac')
+        self.assertEqual(self.bal(A.bank_account_ledger(bank)), 1645)
+        self.assertEqual(self.bal('opening_equity'), 1000)
+        self.assertEqual(self.bal('capital'), 500)
+        self.assertEqual(self.bal('bank_charges'), 5)
+        self.assertEqual(self.bal(A.method_account(self.cash)), -200 + 300 - 100 - 150)
+        StockAdjustment.objects.create(store=self.store, product=self.p, quantity_change=-2, unit_cost=60,
+                                       created_by=self.user, status='applied', reason='Broken')
+        self.assertEqual(self.bal('stock_adjustments'), 120)
+        self.balanced()
+
+    def test_rebuild_matches_live_postings(self):
+        from app.services import accounting as A
+        self.sale(2, 100, paid=50, customer=self.jane)
+        self.sale(1, 100, paid=100, method=self.momo)
+        before = {r['account'].code: (r['debit'], r['credit']) for r in self.balanced()['rows']}
+        A.rebuild_all()
+        after = {r['account'].code: (r['debit'], r['credit']) for r in self.balanced()['rows']}
+        self.assertEqual(before, after)
+
+    def test_manual_entry_rules(self):
+        from datetime import date
+        from django.core.exceptions import ValidationError
+        from app.services import accounting as A
+        cash, capital = A.method_account(self.cash), A.account('capital')
+        with self.assertRaises(ValidationError):
+            A.save_manual_entry([(cash, 100, 0, ''), (capital, 0, 90, '')], date(2026, 1, 1))
+        with self.assertRaises(ValidationError):
+            A.save_manual_entry([(cash, 100, 0, '')], date(2026, 1, 1))
+        entry = A.save_manual_entry([(cash, 100, 0, ''), (capital, 0, 100, '')], date(2026, 1, 1), reference='CAP')
+        self.assertEqual(self.bal('capital'), 100)
+        A.rebuild_all()                                          # manual entries survive a rebuild
+        self.assertEqual(self.bal('capital'), 100)
+        auto = A.account('payables').lines.first().entry
+        self.client.post(reverse('journal_entry_delete', args=[auto.pk]))
+        self.assertTrue(auto.__class__.objects.filter(pk=auto.pk).exists())
+        self.client.post(reverse('journal_entry_delete', args=[entry.pk]))
+        self.assertEqual(self.bal('capital'), 0)
+
+    def test_pages(self):
+        from app.services import accounting as A
+        cash, capital = A.method_account(self.cash), A.account('capital')
+        r = self.client.post(reverse('journal_entry_new'), {
+            'date': '2026-01-02', 'reference': 'OPEN', 'description': 'Opening float', 'line_count': '3',
+            'account_0': cash.pk, 'debit_0': '5000', 'credit_0': '', 'memo_0': '',
+            'account_1': capital.pk, 'debit_1': '', 'credit_1': '5000', 'memo_1': '',
+            'account_2': '', 'debit_2': '', 'credit_2': '', 'memo_2': ''})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.bal('capital'), 5000)
+        for name, args in (('chart_of_accounts', []), ('journal', []), ('trial_balance', []),
+                           ('journal_entry_new', []), ('account_ledger', [cash.pk])):
+            with self.subTest(name=name):
+                self.assertEqual(self.client.get(reverse(name, args=args)).status_code, 200)
+        self.assertContains(self.client.get(reverse('trial_balance')), 'Debits and credits agree')
+        self.assertContains(self.client.get(reverse('journal'), {'source': 'manual'}), 'Opening float')
+        self.client.post(reverse('chart_of_accounts'), {'code': '1500', 'name': 'Equipment', 'type': 'ASSET'})
+        self.assertContains(self.client.get(reverse('chart_of_accounts')), 'Equipment')
+        self.assertContains(self.client.get(reverse('index_page')), reverse('trial_balance'))

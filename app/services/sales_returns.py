@@ -163,6 +163,8 @@ def create_return(sale, lines, user='', date=None, reason='', settle='refund', r
         _refresh_customer(sale)
     from app.services.cash_flows import sync_sales_return
     sync_sales_return(ret)
+    from app.services import accounting
+    accounting.sync_sales_return(ret)
     return ret
 
 
@@ -185,5 +187,7 @@ def delete_return(ret, user=''):
         CustomerLedger.objects.filter(customer_id=sale.customer_id,
                                       description__in=ledger_descriptions(ret)).delete()
     remove('sales_return', ret.pk)
+    from app.services import accounting
+    accounting.remove('sales_return', ret.pk)
     ret.delete()
     _refresh_customer(sale)

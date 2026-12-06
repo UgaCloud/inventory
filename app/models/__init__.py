@@ -4,3 +4,5 @@ from .transactions import *
 from .products import *
 from .organization import *
 from .human_resource import *
+from .accounting import *
+

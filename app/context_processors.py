@@ -129,6 +129,14 @@ def app_menu(request):
                 {'label': 'Supplier Payments', 'url_name': 'supplier_payment_list'},
                 {'label': 'Payables', 'url_name': 'payables'},
                 {'label': 'Profit & Loss', 'url_name': 'financial_details'},
+                {
+                    'label': 'Accounting',
+                    'children': [
+                        {'label': 'Chart of Accounts', 'url_name': 'chart_of_accounts'},
+                        {'label': 'Journal', 'url_name': 'journal'},
+                        {'label': 'Trial Balance', 'url_name': 'trial_balance'},
+                    ],
+                },
                 {'label': 'Cash Flow', 'url_name': 'cashflow_list'},
                 {'label': 'Daily Cash', 'url_name': 'daily_cash_list', 'admin_only': True},
             ],

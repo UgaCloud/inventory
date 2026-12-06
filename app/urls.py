@@ -20,6 +20,7 @@ from .views.human_resource_views import *
 from app.views.product_autocomplete import product_autocomplete
 from app.views.expense_views import *
 from app.views.finance_views import *
+from app.views import accounting_views
 from app.views.returns_views import sales_return_list_view, sales_return_create_view, sales_return_delete_view
 from app.views.receivables_views import receivables_view, customer_statement_view
 from app.views.payables_views import (supplier_payment_list_view, delete_supplier_payment_view,
@@ -241,6 +242,14 @@ urlpatterns = [
     path('finance/supplier-payments/', supplier_payment_list_view, name='supplier_payment_list'),
     path('finance/supplier-payments/<int:pk>/delete/', delete_supplier_payment_view, name='delete_supplier_payment'),
     path('finance/payables/', payables_view, name='payables'),
+    path('finance/accounts/', accounting_views.chart_of_accounts_view, name='chart_of_accounts'),
+    path('finance/accounts/<int:pk>/', accounting_views.account_ledger_view, name='account_ledger'),
+    path('finance/accounts/<int:pk>/delete/', accounting_views.delete_account_view, name='delete_account'),
+    path('finance/journal/', accounting_views.journal_view, name='journal'),
+    path('finance/journal/new/', accounting_views.journal_entry_form_view, name='journal_entry_new'),
+    path('finance/journal/<int:pk>/edit/', accounting_views.journal_entry_form_view, name='journal_entry_edit'),
+    path('finance/journal/<int:pk>/delete/', accounting_views.delete_journal_entry_view, name='journal_entry_delete'),
+    path('finance/trial-balance/', accounting_views.trial_balance_view, name='trial_balance'),
     path('suppliers/<int:supplier_id>/statement/', supplier_statement_view, name='supplier_statement'),
     path('products/categories/bulk-add/', bulk_add_categories_view, name='bulk_add_categories'),
     path('products/categories/bulk-template/', download_category_template_view, name='download_category_template'),
