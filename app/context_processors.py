@@ -128,6 +128,7 @@ def app_menu(request):
                 {'label': 'Bank Transactions', 'url_name': 'banktransaction_list'},
                 {'label': 'Supplier Payments', 'url_name': 'supplier_payment_list'},
                 {'label': 'Payables', 'url_name': 'payables'},
+                {'label': 'Profit & Loss', 'url_name': 'financial_details'},
                 {'label': 'Cash Flow', 'url_name': 'cashflow_list'},
                 {'label': 'Daily Cash', 'url_name': 'daily_cash_list', 'admin_only': True},
             ],

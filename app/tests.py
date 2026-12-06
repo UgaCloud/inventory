@@ -2681,3 +2681,12 @@ class SalesReturnTests(TestCase):
         sale.refresh_from_db()
         self.assertFalse(sale.is_cancelled)
         self.assertEqual(self.stock(), 80)
+
+
+class ProfitAndLossMenuTests(TestCase):
+    def test_finance_menu_links_profit_and_loss(self):
+        self.client.force_login(User.objects.create_superuser('m', 'm@example.com', 'pw'))
+        r = self.client.get(reverse('index_page'))
+        self.assertContains(r, 'Profit &amp; Loss')
+        self.assertContains(r, reverse('financial_details'))
+        self.assertEqual(self.client.get(reverse('financial_details')).status_code, 200)
