@@ -40,7 +40,7 @@
                     <tbody>
                         {% for l in lines %}
                         <tr>
-                            <td>{{ l.item.product.name }}</td>
+                            <td>{% if l.item.is_blend %}{{ l.item.blend_name|default:"Blend" }} <span class="text-muted">in</span> {% endif %}{{ l.item.product.name }}</td>
                             <td>{{ l.item.unit }}</td>
                             <td class="text-end">{{ l.unit_price|floatformat:0|intcomma }}</td>
                             <td class="text-end">{{ l.sold }}</td>
@@ -54,7 +54,9 @@
                                 {% else %}<span class="text-muted">All returned</span>{% endif %}
                             </td>
                             <td class="text-center">
-                                {% if l.returnable %}
+                                {% if l.returnable and l.item.is_blend %}
+                                <span class="fs-12 text-muted" title="A blend's contents are mixed and can't go back into stock">no (blend)</span>
+                                {% elif l.returnable %}
                                 <input type="checkbox" class="form-check-input" name="restock_{{ l.item.pk }}" checked
                                        aria-label="Put {{ l.item.product.name }} back into stock">
                                 {% endif %}

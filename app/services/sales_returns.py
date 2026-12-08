@@ -36,10 +36,15 @@ def returned_quantities(sale):
 
 
 def returnable_lines(sale):
-    """The sale's live lines with sold, returned and still-returnable quantities."""
+    """
+    The sale's live lines with sold, returned and still-returnable quantities.
+    A blend is returned whole through its bottle line; its ingredient lines
+    (price 0, already mixed) are not returnable on their own.
+    """
     done = returned_quantities(sale)
     lines = []
-    for item in sale.items.filter(is_cancelled=False).select_related('product', 'unit').order_by('id'):
+    for item in (sale.items.filter(is_cancelled=False, blend_parent__isnull=True)
+                 .select_related('product', 'unit').order_by('id')):
         returned = done.get(item.pk, 0)
         lines.append(dict(item=item, sold=item.quantity, returned=returned,
                           returnable=max(item.quantity - returned, 0), unit_price=Decimal(item.sale_price)))
@@ -127,7 +132,8 @@ def create_return(sale, lines, user='', date=None, reason='', settle='refund', r
             raise ValidationError(f'{item.product} is not a line of sale {sale.receipt_no}.')
         if quantity > line['returnable']:
             raise ValidationError(f"Only {line['returnable']} {item.unit} of {item.product} can still be returned.")
-        chosen.append((line['item'], quantity, bool(restock), line['unit_price']))
+        # A returned blend can't go back on the shelf: its contents are mixed
+        chosen.append((line['item'], quantity, bool(restock) and not item.is_blend, line['unit_price']))
     if not chosen:
         raise ValidationError('Enter a quantity to return for at least one item.')
 

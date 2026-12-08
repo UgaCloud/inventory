@@ -6,3 +6,4 @@ from .organization import *
 from .human_resource import *
 from .accounting import *
 
+from .blends import *

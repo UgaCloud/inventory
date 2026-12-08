@@ -95,6 +95,10 @@ MENU_MODULE_MAP = {
     'sales_return_list': 4,
     'sales_return_create': 4,
     'sales_return_delete': 4,
+    'blend_recipe_list': 4,
+    'blend_recipe_add': 4,
+    'blend_recipe_edit': 4,
+    'blend_recipe_delete': 4,
     
     # Staff/HR - Module 5
     'employee_page': 5,
@@ -128,6 +132,7 @@ MENU_MODULE_MAP = {
     'reports_dashboard': 8,
     'reports_details': 8,
     'sales_details': 8,
+    'blend_usage_report': 8,
     'purchase_details': 8,
     'inventory_details': 8,
     'transfer_details': 8,
