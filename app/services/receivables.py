@@ -131,3 +131,35 @@ def customer_statement(customer, start=None, end=None):
                           balance=balance))
     return {'opening': opening, 'lines': lines, 'closing': balance,
             'total_debit': total_debit, 'total_credit': total_credit}
+
+
+# ── Credit limits ────────────────────────────────────────────────────────
+
+def credit_position(customer):
+    """(owed now, limit or None, still available or None)."""
+    owed = Decimal(customer.balance or 0)
+    limit = customer.credit_limit
+    if limit is None:
+        return owed, None, None
+    return owed, Decimal(limit), max(Decimal(limit) - owed, ZERO)
+
+
+def check_credit(customer, unpaid, replacing=0):
+    """
+    None if a sale leaving `unpaid` owing keeps the customer within their
+    credit limit, else a message saying why not. `replacing` is what the
+    sale being edited already left owing (it is in their balance already).
+    A sale paid in full never trips the limit.
+    """
+    unpaid = Decimal(unpaid or 0)
+    if customer is None or customer.credit_limit is None or unpaid <= 0:
+        return None
+    owed, limit, _ = credit_position(customer)
+    after = owed - Decimal(replacing or 0) + unpaid
+    if after <= limit:
+        return None
+    if limit == 0:
+        return f'{customer.name} has no credit: this sale must be paid in full ({unpaid:,.0f} is unpaid).'
+    over = after - limit
+    return (f'{customer.name} would owe {after:,.0f}, over their credit limit of {limit:,.0f} '
+            f'by {over:,.0f}. Take at least {over:,.0f} more in payment, or raise the limit.')

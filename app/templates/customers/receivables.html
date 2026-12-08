@@ -61,7 +61,7 @@
                 <tbody>
                     {% for r in rows %}
                     <tr>
-                        <td>{% if r.customer %}<a href="{% url 'customer_statement' r.customer.pk %}">{{ r.customer.name }}</a>{% else %}<span class="text-muted">No customer (walk-in)</span>{% endif %}</td>
+                        <td>{% if r.customer %}<a href="{% url 'customer_statement' r.customer.pk %}">{{ r.customer.name }}</a>{% if r.customer.credit_limit is not None %}<div class="fs-12 {% if r.balance > r.customer.credit_limit %}text-danger fw-semibold{% else %}text-muted{% endif %}">limit {{ r.customer.credit_limit|intcomma }}{% if r.balance > r.customer.credit_limit %}: over the limit{% endif %}</div>{% endif %}{% else %}<span class="text-muted">No customer (walk-in)</span>{% endif %}</td>
                         <td>{{ r.customer.phone|default:'-' }}</td>
                         <td class="text-end">{{ r.buckets.0_30|floatformat:0|intcomma }}</td>
                         <td class="text-end">{{ r.buckets.31_60|floatformat:0|intcomma }}</td>

@@ -3583,3 +3583,81 @@ class BankToolsTests(AccountingFixture):
         self.assertEqual(r.status_code, 302)
         a.refresh_from_db()
         self.assertIsNotNone(a.reconciliation_id)
+
+
+class CreditLimitTests(TestCase):
+    """Customer credit limits on Record / Edit Sale (app/services/receivables.check_credit)."""
+
+    setUp_base = SaleStockUnitConversionTests.setUp
+    sale_post = SaleStockUnitConversionTests.sale_post
+    line = SaleStockUnitConversionTests.line
+    stock = SaleStockUnitConversionTests.stock
+
+    def setUp(self):
+        from app.models.customers import Customer
+        self.setUp_base()
+        self.jane = Customer.objects.create(name='Jane', credit_limit=3000)
+
+    def credit_sale(self, cartons, paid, customer=None, **extra):
+        total = cartons * 1000
+        data = self.sale_post([self.line(self.carton, cartons)], total)
+        data.update(customer=(customer or self.jane).pk, amount_paid=paid, amount_received=paid,
+                    balance=total - paid, **extra)
+        return self.client.post(reverse('record_sale'), data)
+
+    def messages(self, r):
+        return ' '.join(str(m) for m in r.context['messages']) if r.context else ''
+
+    def test_within_limit_is_saved(self):
+        r = self.credit_sale(3, 0)                        # owes 3,000 = the limit
+        self.assertEqual(r.status_code, 302, self.messages(r))
+        self.jane.refresh_from_db()
+        self.assertEqual(self.jane.balance, 3000)
+
+    def test_over_limit_is_refused_until_paid_enough(self):
+        self.credit_sale(2, 0)                            # owes 2,000
+        r = self.credit_sale(2, 0)                        # would owe 4,000
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('over their credit limit of 3,000 by 1,000', self.messages(r))
+        self.assertEqual(Sales.objects.count(), 1)
+        r = self.credit_sale(2, 1000)                     # pays the 1,000 over
+        self.assertEqual(r.status_code, 302, self.messages(r))
+
+    def test_no_credit_customer_must_pay_in_full_and_no_limit_is_free(self):
+        from app.models.customers import Customer
+        cash_only = Customer.objects.create(name='Cash Only', credit_limit=0)
+        open_tab = Customer.objects.create(name='Open Tab')
+        self.assertIn('must be paid in full', self.messages(self.credit_sale(1, 500, customer=cash_only)))
+        self.assertEqual(self.credit_sale(1, 1000, customer=cash_only).status_code, 302)
+        self.assertEqual(self.credit_sale(9, 0, customer=open_tab).status_code, 302)
+
+    def test_admin_can_override(self):
+        r = self.credit_sale(4, 0)
+        self.assertContains(r, 'Allow over the credit limit')   # superuser = admin
+        r = self.credit_sale(4, 0, override_credit_limit='1')
+        self.assertEqual(r.status_code, 302, self.messages(r))
+
+    def test_edit_counts_only_the_change(self):
+        self.credit_sale(3, 0)                            # owes 3,000, at the limit
+        sale = Sales.objects.get()
+        item = sale.items.get()
+        data = self.sale_post([self.line(self.carton, 3, id=item.pk)], 3000, existing=1)
+        data.update(customer=self.jane.pk, amount_paid=0, amount_received=0, balance=3000, note='same')
+        r = self.client.post(reverse('sales_update_view', args=[sale.pk]), data)
+        self.assertEqual(r.status_code, 302, self.messages(r))   # unchanged sale stays allowed
+        data = self.sale_post([self.line(self.carton, 4, id=item.pk)], 4000, existing=1)
+        data.update(customer=self.jane.pk, amount_paid=0, amount_received=0, balance=4000)
+        r = self.client.post(reverse('sales_update_view', args=[sale.pk]), data)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('credit limit', self.messages(r))
+        item.refresh_from_db()
+        self.assertEqual(item.quantity, 3)                # rolled back
+        self.assertEqual(self.stock(), 70)
+
+    def test_customer_list_edit_keeps_balance_and_active(self):
+        self.credit_sale(2, 0)
+        r = self.client.post(reverse('customer_update', args=[self.jane.pk]),
+                             {'name': 'Jane', 'credit_limit': '5000', 'is_active': 'on'})
+        self.assertEqual(r.status_code, 302)
+        self.jane.refresh_from_db()
+        self.assertEqual((self.jane.balance, self.jane.credit_limit, self.jane.is_active), (2000, 5000, True))
