@@ -92,6 +92,7 @@ def products_page_context(request, form):
             'description': product.description or '',
             'barcode': product.barcode or '',
             'is_active': product.is_active,
+            'blend_capacity': product.blend_capacity,
             'default_price': float(first_price.price) if first_price and first_price.price else 0,
             'default_unit': str(first_price.unit) if first_price else 'Piece',
             'category_name': product.category.name if product.category else None,

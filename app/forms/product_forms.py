@@ -21,6 +21,10 @@ class ProductForm(ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        from app.models.organization import OrganizationSetting
+        if not OrganizationSetting.load().enable_blends:
+            # Blends off: leave the field out (and a bottle's capacity untouched on save)
+            del self.fields['blend_capacity']
         from app.models.products import CompatibilityValue
         from app.services.compatibility import grouped
         values = list(CompatibilityValue.objects.select_related('type'))
