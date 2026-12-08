@@ -3661,3 +3661,81 @@ class CreditLimitTests(TestCase):
         self.assertEqual(r.status_code, 302)
         self.jane.refresh_from_db()
         self.assertEqual((self.jane.balance, self.jane.credit_limit, self.jane.is_active), (2000, 5000, True))
+
+
+class TillFloatTests(TestCase):
+    """A store's till opening float (StoreLocation.opening_float)."""
+
+    setUp = DailyCashSummaryTests.setUp
+    sale = DailyCashSummaryTests.sale
+
+    def test_first_day_opens_with_the_float_and_books_it(self):
+        from app.services import accounting as A
+        from app.services.daily_cash import close_day, compute_day
+        self.sale(500, self.cash)
+        self.store.opening_float = 20000
+        self.store.save()
+        self.assertEqual(compute_day(self.store, self.yesterday).opening, 20000)
+        close_day(self.store, self.yesterday, user=self.admin, counted=20000)
+        self.assertEqual(compute_day(self.store, self.today).expected, 20500)   # opening = yesterday's count
+        cash = A.method_account(self.cash)
+        d, c = A.account_balances().get(cash.pk, (0, 0))
+        self.assertEqual(d - c, 20500)                                        # float + the cash sale
+        self.assertTrue(A.trial_balance()['balanced'])
+
+    def test_changing_the_float_carries_into_saved_days(self):
+        from app.models.finance import DailyCashSummary
+        from app.services.daily_cash import close_day
+        close_day(self.store, self.yesterday)                                # automatic, not counted
+        self.client.force_login(self.admin)
+        self.client.post(reverse('edit_store_page', args=[self.store.pk]),
+                         {'name': 'Alpha', 'is_active': 'on', 'opening_float': '5000'})
+        s = DailyCashSummary.objects.get(store=self.store, date=self.yesterday)
+        self.assertEqual((s.opening_balance, s.closing_balance), (5000, 5000))
+
+    def test_close_day_suggests_what_to_bank(self):
+        self.store.opening_float = 10000
+        self.store.save()
+        self.client.force_login(self.admin)
+        r = self.client.post(reverse('close_day'), {'store_id': self.store.pk, 'date': self.today.isoformat(),
+                                                    'counted_cash': '25000'})
+        self.assertEqual(r.json()['summary']['float'], 10000)
+
+
+class ExpenseReportTests(TestCase):
+    """Expense report (app/services/expense_report.py)."""
+
+    def setUp(self):
+        from datetime import date
+        from app.models.expense import Expense, ExpenseCategory
+        from app.models.finance import PaymentMethod
+        self.user = User.objects.create_superuser('ex', 'e@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.store = StoreLocation.objects.create(name='Main')
+        cash = PaymentMethod.objects.create(name='Cash')
+        fuel = ExpenseCategory.objects.create(name='Fuel')
+        rent = ExpenseCategory.objects.create(name='Rent')
+        for d, cat, amount in [(date(2026, 1, 10), fuel, 100), (date(2026, 2, 5), fuel, 300),
+                               (date(2026, 2, 20), rent, 600), (date(2025, 12, 15), rent, 500)]:
+            Expense.objects.create(store=self.store, category=cat, amount=amount, date=d, user='ex',
+                                   payment_method=cash, description=f'{cat} {d}')
+
+    def test_totals_months_and_previous_period(self):
+        from datetime import date
+        from app.services.expense_report import expense_report
+        r = expense_report(date(2026, 1, 1), date(2026, 2, 28))
+        self.assertEqual((r['total'], r['count']), (1000, 3))
+        cats = {c['name']: (c['total'], c['months'], c['previous']) for c in r['categories']}
+        self.assertEqual(cats['Fuel'], (400, [100, 300], 0))
+        self.assertEqual(cats['Rent'], (600, [0, 600], 500))      # Dec 2025 is in the previous 59 days
+        self.assertEqual(r['month_totals'], [100, 900])
+        self.assertEqual(r['previous_total'], 500)
+        self.assertEqual(r['largest'][0].amount, 600)
+
+    def test_page_and_exports(self):
+        url = reverse('expense_report') + '?start=2026-01-01&end=2026-02-28'
+        page = self.client.get(url)
+        self.assertContains(page, 'By category')
+        self.assertContains(page, 'Fuel')
+        for fmt in ('csv', 'excel', 'pdf'):
+            self.assertEqual(self.client.get(url + f'&export={fmt}').status_code, 200, fmt)

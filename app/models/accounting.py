@@ -33,6 +33,7 @@ JOURNAL_SOURCES = [
     ('bank_opening', 'Bank opening balance'),
     ('stock_adjustment', 'Stock adjustment'),
     ('opening_stock', 'Opening stock'),
+    ('till_float', 'Till opening float'),
 ]
 
 

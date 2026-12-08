@@ -315,6 +315,7 @@ def _summary_json(summary, figures):
         'from_bank': as_int(figures.from_bank),
         'to_bank': as_int(figures.to_bank),
         'expected': as_int(figures.expected),
+        'float': as_int(summary.store.opening_float),
         'counted': as_int(summary.closing_balance) if summary.cash_counted else None,
         'difference': as_int(summary.closing_balance - summary.calculated_balance) if summary.cash_counted else None,
         'unassigned_payments': [

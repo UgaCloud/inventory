@@ -37,6 +37,8 @@ _on_save('app.BankTransaction', accounting.sync_bank)
 _on_delete('app.BankTransaction', 'bank')
 _on_save('app.BankAccount', accounting.sync_bank_opening)
 _on_delete('app.BankAccount', 'bank_opening')
+_on_save('app.StoreLocation', accounting.sync_till_float)
+_on_delete('app.StoreLocation', 'till_float')
 _on_save('app.StockAdjustment', accounting.sync_stock_adjustment)
 _on_delete('app.StockAdjustment', 'stock_adjustment')
 

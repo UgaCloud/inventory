@@ -189,6 +189,7 @@ MENU_MODULE_MAP = {
     
     # Expense Management - Module 14
     'expense_list': 14,
+    'expense_report': 14,
     'add_expense_page': 14,
     'expense_detail_page': 14,
     'edit_expense_page': 14,

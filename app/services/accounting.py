@@ -32,6 +32,8 @@ Postings (Dr = debit, Cr = credit):
                 or Suspense (payments and receipts whose purpose isn't recorded)
   bank_opening  Dr Bank / Cr Opening balance equity   the account's opening balance
   stock_adjustment  Inventory against Inventory adjustments, at cost
+  till_float    Dr Cash / Cr Opening balance equity   a store till's opening float,
+                dated the store's first journal entry
   opening_stock Dr Inventory / Cr Opening balance equity  stock that existed
                 before any purchase was recorded ("Initial Stock")
 
@@ -375,6 +377,17 @@ def sync_bank_opening(bank_account):
                    'Opening balance'))])
 
 
+def sync_till_float(store):
+    from app.models.accounting import JournalEntry
+    first = (JournalEntry.objects.filter(store=store).exclude(source='till_float')
+             .order_by('date').values_list('date', flat=True).first())
+    _replace('till_float', store.pk, [dict(
+        date=first or timezone.localdate(), store=store, reference=f'FLOAT-{store.pk}',
+        description=f'Till opening float, {store.name}',
+        lines=pair(method_account(_cash_method()), account('opening_equity'), store.opening_float or 0,
+                   'Till opening float'))])
+
+
 def sync_stock_adjustment(adj):
     entries = []
     if adj.status == 'applied' and adj.quantity_change:
@@ -435,6 +448,12 @@ def rebuild_all():
             for obj in qs:
                 fn(obj)
             counts[label] = qs.count()
+        # After the rest: a float is dated by the store's first entry
+        from app.models.products import StoreLocation
+        floats = StoreLocation.objects.exclude(opening_float=0)
+        for store in floats:
+            sync_till_float(store)
+        counts['till_floats'] = floats.count()
     counts['entries'] = JournalEntry.objects.count()
     return counts
 

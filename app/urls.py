@@ -204,6 +204,7 @@ urlpatterns = [
     # Expense URLs
     path('expenses/', expense_list_view, name='expense_list'),
     path('expenses/add/', add_expense_view, name='add_expense_page'),
+    path('expenses/report/', expense_report_view, name='expense_report'),
     path('expenses/<int:pk>/', expense_detail_view, name='expense_detail_page'),
     path('expenses/<int:pk>/edit/', expense_update_view, name='edit_expense_page'),
     path('expenses/<int:pk>/delete/', delete_expense_view, name='delete_expense_page'),

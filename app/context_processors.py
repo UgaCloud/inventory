@@ -122,6 +122,7 @@ def app_menu(request):
                     'label': 'Expenses',
                     'children': [
                         {'label': 'Expenses', 'url_name': 'expense_list'},
+                        {'label': 'Expense Report', 'url_name': 'expense_report'},
                         {'label': 'Expense Category', 'url_name': 'expensecategory_list'},
                     ],
                 },
