@@ -28,8 +28,8 @@ Postings (Dr = debit, Cr = credit):
   bank          the bank account against: the cash till (money moved to or
                 from a till), owner's capital / drawings (money brought in or
                 taken out), bank charges, interest income, a transfers
-                clearing account, or Suspense (bank payments and receipts
-                whose purpose isn't recorded)
+                clearing account, the account a payment or receipt was for,
+                or Suspense (payments and receipts whose purpose isn't recorded)
   bank_opening  Dr Bank / Cr Opening balance equity   the account's opening balance
   stock_adjustment  Inventory against Inventory adjustments, at cost
   opening_stock Dr Inventory / Cr Opening balance equity  stock that existed
@@ -109,7 +109,7 @@ _cache = {}
 def account(key):
     from app.models.accounting import Account
     acc = _cache.get(key)
-    if acc is None or not Account.objects.filter(pk=acc.pk).exists():
+    if acc is None or not Account.objects.filter(pk=acc.pk, system_key=key).exists():
         acc = Account.objects.filter(system_key=key).first()
         if acc is None:
             ensure_chart()
@@ -354,6 +354,8 @@ def sync_bank(bt):
     if kind in ('DEPOSIT', 'WITHDRAWAL'):
         other = method_account(_cash_method()) if bt.money_source == 'TILL' else \
             account('capital' if kind == 'DEPOSIT' else 'drawings')
+    elif kind in ('PAYMENT', 'RECEIPT') and bt.account_id:
+        other = bt.account                  # what it was for
     else:
         other = account({'TRANSFER_IN': 'transfers_clearing', 'TRANSFER_OUT': 'transfers_clearing',
                          'CHARGE': 'bank_charges', 'INTEREST': 'interest_income'}.get(kind, 'suspense'))

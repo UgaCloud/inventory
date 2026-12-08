@@ -3472,6 +3472,7 @@ class CashFlowStatementTests(AccountingFixture):
         today = timezone.localdate()
         r = cash_flow_statement(today - timedelta(days=30), today)
         flows = {row['label']: row['amount'] for s in r['sections'] for row in s['rows']}
+        self.maxDiff = None
         self.assertEqual(flows, {'Received from customers': 300, 'Paid to suppliers': -200,
                                  'Fuel': -50, "Owner's capital brought in": 1000})
         self.assertEqual((r['opening_cash'], r['net_change'], r['closing_cash']), (0, 1050, 1050))
@@ -3479,3 +3480,106 @@ class CashFlowStatementTests(AccountingFixture):
         page = self.client.get(reverse('cash_flow_statement'))
         self.assertContains(page, 'Cash at the end')
         self.assertEqual(self.client.get(reverse('cash_flow_statement') + '?export=pdf').status_code, 200)
+
+
+class BankToolsTests(AccountingFixture):
+    """Bank statements, linked transfers, payment purposes and reconciliation (app/services/bank.py)."""
+
+    def setUp(self):
+        super().setUp()
+        from app.models.finance import BankAccount, PaymentMethod
+        PaymentMethod.objects.create(name='Bank')
+        self.dfcu = BankAccount.objects.create(name='DFCU', account_number='1', bank_name='DFCU', opening_balance=1000)
+        self.stanbic = BankAccount.objects.create(name='Stanbic', account_number='2', bank_name='Stanbic')
+
+    def tx(self, bank_account, kind, amount, days_ago=0, **kw):
+        from datetime import timedelta
+        from django.utils import timezone
+        from app.models.finance import BankTransaction
+        return BankTransaction.objects.create(bank_account=bank_account, store=self.store, amount=amount, user='b',
+                                              transaction_type=kind, date=timezone.localdate() - timedelta(days=days_ago),
+                                              **kw)
+
+    def test_statement_running_balance(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from app.services import bank
+        self.tx(self.dfcu, 'DEPOSIT', 500, days_ago=40)
+        self.tx(self.dfcu, 'CHARGE', 20, days_ago=5)
+        self.tx(self.dfcu, 'RECEIPT', 300, days_ago=2)
+        today = timezone.localdate()
+        s = bank.statement(self.dfcu, today - timedelta(days=10), today)
+        self.assertEqual(s['opening'], 1500)
+        self.assertEqual([r['balance'] for r in s['rows']], [1480, 1780])
+        self.assertEqual((s['money_in'], s['money_out'], s['closing']), (300, 20, 1780))
+        r = self.client.get(reverse('bank_statement', args=[self.dfcu.pk]))
+        self.assertContains(r, 'Closing balance')
+        self.assertEqual(self.client.get(reverse('bank_statement', args=[self.dfcu.pk]) + '?export=pdf').status_code, 200)
+
+    def test_transfer_is_one_linked_pair(self):
+        from app.models.finance import BankTransaction
+        from app.services import bank
+        r = self.client.post(reverse('bank_transfer'), {
+            'from_account': self.dfcu.pk, 'to_account': self.stanbic.pk, 'amount': 400,
+            'store': self.store.pk, 'reference': 'TT1'})
+        self.assertEqual(r.status_code, 302)
+        out = BankTransaction.objects.get(transaction_type='TRANSFER_OUT')
+        into = BankTransaction.objects.get(transaction_type='TRANSFER_IN')
+        self.assertEqual((out.transfer_peer, into.transfer_peer), (into, out))
+        self.assertEqual((bank.balance(self.dfcu), bank.balance(self.stanbic)), (600, 400))
+        self.assertEqual(self.bal('transfers_clearing'), 0)
+        self.balanced()
+        # Editing one side moves the other
+        self.client.post(reverse('edit_banktransaction_page', args=[into.pk]), {
+            'bank_account': self.stanbic.pk, 'store': self.store.pk, 'transaction_type': 'TRANSFER_IN',
+            'amount': 450, 'user': 'b', 'reference': 'TT1'})
+        out.refresh_from_db()
+        self.assertEqual(out.amount, 450)
+        # Deleting one deletes both
+        self.client.post(reverse('delete_banktransaction_page', args=[out.pk]))
+        self.assertFalse(BankTransaction.objects.exists())
+
+    def test_payment_posts_to_its_account(self):
+        from app.services import accounting as A
+        self.tx(self.dfcu, 'PAYMENT', 180, account=A.account('vat'))
+        self.tx(self.dfcu, 'PAYMENT', 70)
+        self.assertEqual(self.bal('vat'), -180)          # VAT paid
+        self.assertEqual(self.bal('suspense'), 70)       # purpose not recorded
+        self.balanced()
+
+    def test_reconciliation_needs_zero_difference_and_locks(self):
+        from datetime import timedelta
+        from django.core.exceptions import ValidationError
+        from django.utils import timezone
+        from app.services import bank
+        a = self.tx(self.dfcu, 'DEPOSIT', 500, days_ago=6)
+        b = self.tx(self.dfcu, 'CHARGE', 20, days_ago=4)
+        late = self.tx(self.dfcu, 'RECEIPT', 300, days_ago=0)
+        day = timezone.localdate() - timedelta(days=3)
+        with self.assertRaises(ValidationError):
+            bank.reconcile(self.dfcu, day, 1480, [a.pk])           # difference -20
+        with self.assertRaises(ValidationError):
+            bank.reconcile(self.dfcu, day, 1780, [a.pk, b.pk, late.pk])   # after the statement date
+        rec = bank.reconcile(self.dfcu, day, 1480, [a.pk, b.pk], user='b')
+        self.assertEqual(rec.transactions.count(), 2)
+        r = self.client.post(reverse('delete_banktransaction_page', args=[a.pk]))
+        a.refresh_from_db()                                       # still there: locked
+        self.assertEqual(bank.reconciled_balance(self.dfcu), 1480)
+        with self.assertRaises(ValidationError):
+            bank.reconcile(self.dfcu, day, 1480, [])               # not after the last one
+        page = self.client.get(reverse('bank_reconcile', args=[self.dfcu.pk]),
+                               {'statement_date': timezone.localdate().isoformat(), 'statement_balance': 1780})
+        self.assertContains(page, 'Save reconciliation')
+        self.assertEqual([t.pk for t in page.context['open']], [late.pk])
+        self.client.post(reverse('bank_reconcile_undo', args=[rec.pk]))
+        a.refresh_from_db()
+        self.assertIsNone(a.reconciliation_id)
+
+    def test_reconcile_page_saves(self):
+        from django.utils import timezone
+        a = self.tx(self.dfcu, 'DEPOSIT', 500)
+        r = self.client.post(reverse('bank_reconcile', args=[self.dfcu.pk]), {
+            'statement_date': timezone.localdate().isoformat(), 'statement_balance': '1500', 'tx': [a.pk]})
+        self.assertEqual(r.status_code, 302)
+        a.refresh_from_db()
+        self.assertIsNotNone(a.reconciliation_id)

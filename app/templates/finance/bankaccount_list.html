@@ -72,6 +72,10 @@
                                 </td>
                                 <td>{{account.note|default:'-'}}</td>
                                 <td class="action-table-data">
+                                    <div class="d-flex gap-1 mb-1">
+                                        <a href="{% url 'bank_statement' account.id %}" class="btn btn-sm btn-outline-secondary">Statement</a>
+                                        <a href="{% url 'bank_reconcile' account.id %}" class="btn btn-sm btn-outline-primary">Reconcile</a>
+                                    </div>
                                     <div class="edit-delete-action">
                                         <a class="me-2 edit-icon p-2" 
                                            href="#"

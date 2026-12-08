@@ -224,6 +224,10 @@ urlpatterns = [
     path('banktransactions/add/', add_banktransaction_view, name='add_banktransaction_page'),
     path('banktransactions/<int:pk>/edit/', update_banktransaction_view, name='edit_banktransaction_page'),
     path('banktransactions/<int:pk>/delete/', delete_banktransaction_view, name='delete_banktransaction_page'),
+    path('banktransactions/transfer/', bank_transfer_view, name='bank_transfer'),
+    path('bankaccounts/<int:pk>/statement/', bank_statement_view, name='bank_statement'),
+    path('bankaccounts/<int:pk>/reconcile/', bank_reconcile_view, name='bank_reconcile'),
+    path('bankaccounts/reconciliations/<int:pk>/undo/', bank_reconcile_undo_view, name='bank_reconcile_undo'),
 
     # Customer URLs
     path('customers/', customer_list_view, name='customer_list'),
