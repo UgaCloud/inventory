@@ -30,8 +30,8 @@ def blend_recipe_list_view(request):
     recipes = BlendRecipe.objects.select_related('bottle').prefetch_related('items__product')
     rows = []
     for recipe in recipes:
-        unit, price = bottle_price(recipe.bottle)
-        rows.append({'recipe': recipe, 'price': price})
+        unit, price, problem = bottle_price(recipe.bottle)
+        rows.append({'recipe': recipe, 'price': price, 'problem': problem})
     return render(request, 'sales/blend_recipes.html', {'rows': rows})
 
 

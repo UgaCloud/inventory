@@ -144,7 +144,7 @@
                                 <td>{{ forloop.counter }}</td>
                                 <td>
                                     {% if item.is_blend %}
-                                    <span class="badge bg-primary me-1">Blend</span><strong>{{ item.blend_name }}</strong>
+                                    <span class="badge bg-primary me-1">Blend</span><strong>{{ item.blend_name }}</strong>{% if item.price_level == 'WHOLESALE' %} <span class="badge bg-info">Wholesale</span>{% endif %}
                                     <small class="text-muted d-block">{{ item.product.name }}</small>
                                     <ul class="list-unstyled small mb-0 mt-1 ps-3 blend-ingredients">
                                         {% for ing in item.blend_ingredients.all %}
