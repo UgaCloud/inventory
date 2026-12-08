@@ -131,6 +131,8 @@ def app_menu(request):
                 {'label': 'Payables', 'url_name': 'payables'},
                 {'label': 'Profit & Loss', 'url_name': 'income_statement'},
                 {'label': 'Balance Sheet', 'url_name': 'balance_sheet'},
+                {'label': 'Cash Flow Statement', 'url_name': 'cash_flow_statement'},
+                {'label': 'VAT Return', 'url_name': 'vat_return', 'feature': 'vat_registered'},
                 {'label': 'Profit Analysis', 'url_name': 'financial_details'},
                 {
                     'label': 'Accounting',

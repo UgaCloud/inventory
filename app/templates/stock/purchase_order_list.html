@@ -381,6 +381,13 @@
                                                 <input type="number" name="amount_paid" id="id_amount_paid" class="form-control" min="0" step="1" value="0">
                                                 <div class="form-text">What was paid to the supplier so far; 0 if nothing yet.</div>
                                             </div>
+                                            {% if organization.vat_registered %}
+                                            <div class="col-md-4 mb-3">
+                                                <label for="id_vat_amount" class="form-label">VAT on the invoice (UGX)</label>
+                                                <input type="number" name="vat_amount" id="id_vat_amount" class="form-control" min="0" step="1" value="0">
+                                                <div class="form-text">Enter item costs without VAT; the VAT here is added to the total owed and claimed back.</div>
+                                            </div>
+                                            {% endif %}
                                             <div class="col-md-4 mb-3">
                                                 <label for="id_payment_method" class="form-label">Paid by</label>
                                                 <select name="payment_method" id="id_payment_method" class="form-select">
@@ -1255,6 +1262,8 @@ document.addEventListener('DOMContentLoaded', function() {
                 document.getElementById('id_amount_paid').value = Math.round(data.order.amount_paid || 0);
                 document.getElementById('id_payment_method').value = data.order.payment_method_id || '';
                 document.getElementById('id_total_cost').value = data.order.total_cost || 0;
+                const vatInput = document.getElementById('id_vat_amount');
+                if (vatInput) vatInput.value = Math.round(data.order.vat_amount || 0);
                 
                 // Clear existing items
                 formsetContainer.innerHTML = '';
@@ -1406,6 +1415,7 @@ document.addEventListener('DOMContentLoaded', function() {
         document.getElementById('id_total_cost').value = '0';
         document.getElementById('id_amount_paid').value = '0';
         document.getElementById('id_payment_method').value = '';
+        if (document.getElementById('id_vat_amount')) document.getElementById('id_vat_amount').value = '0';
         
         // Reset dates
         document.getElementById('id_purchase_date').value = today;

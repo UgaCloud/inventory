@@ -1,7 +1,8 @@
 """
 Profit and loss for a period, optionally for one store.
 
-    revenue        sale lines of non-cancelled sales (sale_price x quantity)
+    revenue        sale lines of non-cancelled sales (sale_price x quantity),
+                   less the VAT in them (app/services/vat.py)
     cost of goods  base units sold x the product's average purchase cost per
                    base unit (purchase lines up to the period end, weighted
                    by quantity, as reports.purchase_cost_per_base_unit)
@@ -25,8 +26,12 @@ from app.models.transactions import PurchaseOrderItem, SalesItem
 
 ZERO = Decimal('0')
 
-REVENUE = ExpressionWrapper(F('sale_price') * F('quantity'),
-                            output_field=DecimalField(max_digits=16, decimal_places=2))
+MONEY = DecimalField(max_digits=16, decimal_places=2)
+# A line's revenue without the VAT it includes
+REVENUE = ExpressionWrapper(F('sale_price') * F('quantity') - F('vat_amount'), output_field=MONEY)
+# A returned line's VAT: its share of the sale line's VAT
+RETURN_VAT = ExpressionWrapper(F('sale_item__vat_amount') * F('quantity') * Decimal('1.0') / F('sale_item__quantity'),
+                               output_field=MONEY)
 
 
 def _pct(part, whole):
@@ -79,10 +84,11 @@ def profit_and_loss(start_date, end_date, store_id=None):
     for r in (SalesReturnItem.objects.filter(**return_filter)
               .values('product_id', 'product__name', 'product__sku', 'product__category_id',
                       'product__category__name', 'restock', month=TruncMonth('sales_return__date'))
-              .annotate(amount=Sum('amount'), base=Sum('base_quantity'))):
-        lines.append(dict(r, revenue=-(r['amount'] or 0), qty=-(r['base'] or 0),
+              .annotate(amount=Sum('amount'), base=Sum('base_quantity'), vat=Sum(RETURN_VAT))):
+        amount = Decimal(r['amount'] or 0) - Decimal(r['vat'] or 0).quantize(Decimal(1))
+        lines.append(dict(r, revenue=-amount, qty=-(r['base'] or 0),
                           cogs_qty=-(r['base'] or 0) if r['restock'] else 0))
-        totals['returns'] += Decimal(r['amount'] or 0)
+        totals['returns'] += amount
     costs = unit_costs({l['product_id'] for l in lines}, end_date)
 
     months = {m: defaultdict(lambda: ZERO) for m in _month_keys(start_date, end_date)}

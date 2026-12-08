@@ -22,6 +22,9 @@ class PurchaseOrder(models.Model):
     recorded_by = models.CharField(max_length=50)
     note = models.TextField(blank=True, null=True)  
     total_cost = models.DecimalField(max_digits=16, decimal_places=2, default=0)  
+    # Input VAT on the supplier's invoice, on top of the item costs (which are
+    # entered without VAT); included in total_cost, which is what is owed
+    vat_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0, verbose_name='VAT')
     # What was paid to the supplier for this order, and how (cash flow
     # records only what was paid; see app/services/cash_flows.py)
     amount_paid = models.DecimalField(max_digits=16, decimal_places=2, default=0)
@@ -79,7 +82,7 @@ class PurchaseOrder(models.Model):
 
     def update_total_cost(self):
         """Calculate total cost using BASE UNITS"""
-        self.total_cost = sum(item.cost for item in self.items.all())
+        self.total_cost = sum(item.cost for item in self.items.all()) + (self.vat_amount or 0)
         self.save(update_fields=["total_cost"])
 
 
@@ -214,6 +217,8 @@ class Sales(models.Model):
         related_name='cancelled_sales'
     )
     cancellation_reason = models.TextField(blank=True, null=True)
+    # VAT rate (%) in force when the sale was made; null = no VAT
+    vat_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, editable=False)
     
     class Meta:
         ordering = ['-updated_at', 'created_at']
@@ -288,6 +293,12 @@ class Sales(models.Model):
     def total_items(self):
         """Total items IN BASE UNITS"""
         return sum(item.base_quantity for item in self.items.all())  # FIXED: base_quantity
+
+    @property
+    def vat_total(self):
+        """VAT included in the sale (0 without a VAT rate)."""
+        from app.services.vat import sale_vat
+        return sale_vat(self)
 
     def update_total_amount(self):
         """Called by the SalesItem signal: keep total, balance and status in step."""
@@ -376,6 +387,9 @@ class SalesItem(models.Model):
     blend_parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.CASCADE,
                                      related_name='blend_ingredients')
     blend_name = models.CharField(max_length=100, blank=True)
+    # VAT included in this line's amount (0 when the sale has no VAT rate or
+    # the product is exempt); kept as it was when the line was saved
+    vat_amount = models.BigIntegerField(default=0, editable=False)
 
     class Meta:
         # (order, product, unit) used to be unique; a sale can now hold the

@@ -3353,3 +3353,129 @@ class BlendTests(TestCase):
         self.record([self.blend((self.dior, 4), (self.ck, 2))], total=25000)
         sales = JournalLine.objects.filter(account=account('sales')).aggregate(s=Sum('credit'))['s']
         self.assertEqual(sales, 25000)
+
+
+class VatTests(AccountingFixture):
+    """VAT: prices include VAT; output VAT on sales, input VAT on purchases (app/services/vat.py)."""
+
+    def register(self, rate=18):
+        from app.models.organization import OrganizationSetting
+        org = OrganizationSetting.load()
+        org.vat_registered, org.vat_rate = True, rate
+        org.save()
+
+    def test_no_vat_when_not_registered(self):
+        s = self.sale(2, 118, 236)
+        self.assertIsNone(s.vat_rate)
+        self.assertEqual(s.vat_total, 0)
+        self.assertEqual(self.bal('vat'), 0)
+        self.assertEqual(self.bal('sales'), 236)
+
+    def test_sale_splits_out_its_vat(self):
+        self.register()
+        s = self.sale(2, 118, 236)
+        s.refresh_from_db()
+        self.assertEqual((s.vat_rate, s.vat_total), (18, 36))
+        self.assertEqual((self.bal('sales'), self.bal('vat')), (200, 36))
+        self.balanced()
+        from datetime import timedelta
+        from django.utils import timezone
+        from app.services.profit import profit_and_loss
+        today = timezone.localdate()
+        self.assertEqual(profit_and_loss(today - timedelta(days=1), today)['total_revenue'], 200)
+
+    def test_exempt_product_and_rate_kept_per_sale(self):
+        self.register()
+        Product.objects.filter(pk=self.p.pk).update(vat_exempt=True)
+        self.p.refresh_from_db()
+        self.assertEqual(self.sale(1, 100, 100).vat_total, 0)
+        Product.objects.filter(pk=self.p.pk).update(vat_exempt=False)
+        self.p.refresh_from_db()
+        first = self.sale(1, 118, 118)
+        self.register(rate=10)
+        first.refresh_from_db()
+        self.assertEqual((first.vat_rate, first.vat_total), (18, 18))   # the rate of its day
+        self.assertEqual(self.sale(1, 110, 110).vat_total, 10)
+
+    def test_cancel_and_return_take_the_vat_back(self):
+        from app.services.sales_returns import create_return
+        self.register()
+        s = self.sale(2, 118, 236)
+        create_return(s, [(s.items.get(), 1, True)], refund_method=self.cash)
+        self.assertEqual(self.bal('vat'), 18)
+        s2 = self.sale(1, 118, 118)
+        s2.cancel_sale(self.user, 'test')
+        self.assertEqual(self.bal('vat'), 18)
+        self.balanced()
+
+    def test_purchase_input_vat(self):
+        from app.services import accounting as A
+        self.register()
+        PurchaseOrder.objects.filter(pk=self.po.pk).update(vat_amount=108)
+        self.po.refresh_from_db()
+        self.po.update_total_cost()
+        self.assertEqual(self.po.total_cost, 708)
+        A.sync_purchase(self.po)
+        self.assertEqual((self.bal('inventory'), self.bal('vat'), self.bal('payables')), (600, -108, 508))
+        self.balanced()
+
+    def test_vat_return_page(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from app.services import accounting as A
+        from app.services.vat import vat_return
+        self.register()
+        PurchaseOrder.objects.filter(pk=self.po.pk).update(vat_amount=10)
+        self.po.refresh_from_db()
+        self.po.update_total_cost()
+        A.sync_purchase(self.po)
+        self.sale(2, 118, 236)
+        today = timezone.localdate()
+        r = vat_return(today - timedelta(days=30), today)
+        self.assertEqual((r['output_vat'], r['input_vat'], r['net_vat'], r['owed_after']), (36, 10, 26, 26))
+        page = self.client.get(reverse('vat_return'))
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'VAT payable for the period')
+        self.assertEqual(self.client.get(reverse('vat_return') + '?export=csv').status_code, 200)
+
+    def test_settings_form_checks_the_rate(self):
+        from app.forms.organization_form import OrganizationSettingForm
+        from app.models.organization import OrganizationSetting
+        form = OrganizationSettingForm(instance=OrganizationSetting.load())
+        data = {k: v for k, v in form.initial.items() if k != 'organization_logo' and v is not None}
+        data.update(vat_registered='on', vat_rate='150')
+        form = OrganizationSettingForm(data, instance=OrganizationSetting.load())
+        self.assertFalse(form.is_valid())
+        self.assertIn('vat_rate', form.errors)
+
+
+class CashFlowStatementTests(AccountingFixture):
+    """Cash flow statement from the journal (app/services/cash_flow_statement.py)."""
+
+    def test_flows_explain_the_change_in_cash(self):
+        from datetime import timedelta
+        from app.models.expense import ExpenseCategory
+        from app.models.finance import BankAccount, BankTransaction
+        from django.utils import timezone
+        from app.models.expense import Expense
+        from app.services.cash_flow_statement import cash_flow_statement  # noqa
+        PaymentMethod = type(self.cash)
+        PaymentMethod.objects.create(name='Bank')
+        fuel = ExpenseCategory.objects.create(name='Fuel')
+        self.sale(3, 100, 300)                                        # +300 customers
+        Expense.objects.create(store=self.store, amount=50, user='b', payment_method=self.cash, category=fuel)
+        bank = BankAccount.objects.create(name='Main', account_number='1', bank_name='DFCU')
+        BankTransaction.objects.create(bank_account=bank, store=self.store, amount=1000,
+                                       transaction_type='DEPOSIT', money_source='EXTERNAL', user='b')   # capital
+        BankTransaction.objects.create(bank_account=bank, store=self.store, amount=100,
+                                       transaction_type='DEPOSIT', money_source='TILL', user='b')       # internal
+        today = timezone.localdate()
+        r = cash_flow_statement(today - timedelta(days=30), today)
+        flows = {row['label']: row['amount'] for s in r['sections'] for row in s['rows']}
+        self.assertEqual(flows, {'Received from customers': 300, 'Paid to suppliers': -200,
+                                 'Fuel': -50, "Owner's capital brought in": 1000})
+        self.assertEqual((r['opening_cash'], r['net_change'], r['closing_cash']), (0, 1050, 1050))
+        self.assertTrue(r['balanced'])
+        page = self.client.get(reverse('cash_flow_statement'))
+        self.assertContains(page, 'Cash at the end')
+        self.assertEqual(self.client.get(reverse('cash_flow_statement') + '?export=pdf').status_code, 200)

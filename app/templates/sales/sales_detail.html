@@ -69,6 +69,12 @@
                                 <h4>Total Amount</h4>
                                 <h6>{{sale.total_amount|intcomma}}/-</h6>
                             </li>
+                            {% if sale.vat_rate %}
+                            <li>
+                                <h4>VAT included ({{ sale.vat_rate|floatformat:-2 }}%)</h4>
+                                <h6>{{ sale.vat_total|intcomma }}/-{% if organization.tin %} <span class="text-muted fs-12">TIN {{ organization.tin }}</span>{% endif %}</h6>
+                            </li>
+                            {% endif %}
                         </ul>
                     </div>
                 </div>
@@ -206,6 +212,13 @@
                                 <td class="fw-bold">{{sale.total_amount|intcomma}}/-</td>
                                 {% if sale.is_cancelled %}<td></td>{% endif %}
                             </tr>
+                            {% if sale.vat_rate %}
+                            <tr>
+                                <td colspan="{% if sale.is_cancelled %}5{% else %}4{% endif %}" class="text-end text-muted">VAT included ({{ sale.vat_rate|floatformat:-2 }}%):</td>
+                                <td class="text-muted">{{ sale.vat_total|intcomma }}/-</td>
+                                {% if sale.is_cancelled %}<td></td>{% endif %}
+                            </tr>
+                            {% endif %}
                         </tfoot>
                     </table>
                 </div>

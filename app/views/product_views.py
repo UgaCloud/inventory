@@ -95,6 +95,7 @@ def products_page_context(request, form):
             'blend_capacity': product.blend_capacity,
             'blend_price': product.blend_price,
             'blend_wholesale_price': product.blend_wholesale_price,
+            'vat_exempt': product.vat_exempt,
             'default_price': float(first_price.price) if first_price and first_price.price else 0,
             'default_unit': str(first_price.unit) if first_price else 'Piece',
             'category_name': product.category.name if product.category else None,

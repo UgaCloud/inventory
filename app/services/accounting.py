@@ -9,16 +9,19 @@ functions; `manage.py rebuild_journal` regenerates everything.
 
 Postings (Dr = debit, Cr = credit):
 
-  sale          Dr Receivables / Cr Sales            the sale total
+  sale          Dr Receivables / Cr Sales            the sale total (less its VAT)
+                Cr VAT payable                        the VAT in the sale
                 Dr Cost of goods sold / Cr Inventory  cost of the items
                 Dr <payment method> / Cr Receivables  what was paid at the sale
   sale_cancel   the sale reversed, and what had been paid refunded
                 (on the cancellation date)
   payment       Dr <payment method> / Cr Receivables  a later customer payment
-  sales_return  Dr Sales returns / Cr Receivables     value of the goods
+  sales_return  Dr Sales returns / Cr Receivables     value of the goods (less VAT)
+                Dr VAT payable                        the VAT in the goods returned
                 Dr Inventory / Cr Cost of goods sold  cost of goods put back
                 Dr Receivables / Cr <refund method>   money given back
   purchase      Dr Inventory / Cr Payables            a received order's total
+                (Dr VAT payable for its input VAT, Inventory takes the rest)
                 Dr Payables / Cr <payment method>     paid when ordering
   supplier_payment  Dr Payables / Cr <payment method>
   expense       Dr <expense category> / Cr <payment method>
@@ -42,6 +45,8 @@ from django.db import transaction
 from django.db.models import DecimalField, F, Sum
 from django.utils import timezone
 
+from app.services import vat
+
 D0 = Decimal(0)
 
 # key: (code, name, type, description)
@@ -55,6 +60,8 @@ SYSTEM_ACCOUNTS = {
     'suspense': ('1999', 'Suspense (to classify)', 'ASSET',
                  'Bank payments and receipts whose purpose was not recorded'),
     'payables': ('2000', 'Accounts payable', 'LIABILITY', 'What the business owes suppliers'),
+    'vat': ('2100', 'VAT payable', 'LIABILITY',
+            'VAT on sales less VAT on purchases; a debit balance is VAT to claim back'),
     'capital': ('3000', "Owner's capital", 'EQUITY', 'Money the owner put into the business'),
     'drawings': ('3100', "Owner's drawings", 'EQUITY', 'Money the owner took out'),
     'retained_earnings': ('3200', 'Retained earnings', 'EQUITY', 'Profit kept in the business'),
@@ -234,7 +241,9 @@ def sync_sale(sale):
     common = dict(store=sale.store, reference=sale.receipt_no, user=sale.recorded_by)
 
     paid = paid_at_sale(sale)
-    lines = (pair(ar, sales, sale.total_amount, f'Sale to {who}', customer=customer)
+    tax = Decimal(vat.sale_vat(sale))
+    lines = (pair(ar, sales, sale.total_amount - tax, f'Sale to {who}', customer=customer)
+             + pair(ar, account('vat'), tax, f'VAT on sale to {who}', customer=customer)
              + pair(cogs, inv, cost, 'Cost of goods sold')
              + pair(method_account(sale.payment_method), ar, paid, 'Paid at sale', customer=customer))
     _replace('sale', sale.pk, [dict(common, date=sale.sale_date, description=f'Sale {sale.receipt_no} ({who})',
@@ -242,7 +251,8 @@ def sync_sale(sale):
 
     cancel = []
     if sale.is_cancelled:
-        lines = (pair(sales, ar, sale.total_amount, 'Sale cancelled', customer=customer)
+        lines = (pair(sales, ar, sale.total_amount - tax, 'Sale cancelled', customer=customer)
+                 + pair(account('vat'), ar, tax, 'VAT on cancelled sale', customer=customer)
                  + pair(inv, cogs, cost, 'Stock returned on cancellation')
                  + pair(ar, method_account(sale.payment_method), sale.amount_paid, 'Refund on cancellation',
                         customer=customer))
@@ -272,7 +282,10 @@ def sync_sales_return(ret):
     for item in ret.items.all():
         if item.restock:
             restocked += unit_cost(item.product_id, sale.sale_date) * item.base_quantity
-    lines = (pair(account('sales_returns'), ar, ret.total, f'Goods returned on {sale.receipt_no}', customer=customer)
+    tax = Decimal(vat.return_vat(ret))
+    lines = (pair(account('sales_returns'), ar, ret.total - tax, f'Goods returned on {sale.receipt_no}',
+                  customer=customer)
+             + pair(account('vat'), ar, tax, f'VAT on goods returned on {sale.receipt_no}', customer=customer)
              + pair(inv, cogs, restocked, 'Returned goods back in stock')
              + pair(ar, method_account(ret.refund_method), ret.refund_amount, 'Refund', customer=customer))
     _replace('sales_return', ret.pk, [dict(date=ret.date, store=sale.store, reference=ret.reference,
@@ -285,6 +298,7 @@ def sync_sales_return(ret):
 def sync_purchase(order):
     ap = account('payables')
     supplier = order.supplier
+    tax = vat.purchase_vat(order)
     lines = []
     ordered = order.purchase_date or timezone.localdate()
     common = dict(store=order.store, reference=f'PO-{order.pk}', user=order.recorded_by)
@@ -293,8 +307,9 @@ def sync_purchase(order):
                                supplier=supplier))]
     if order.status == 'RECEIVED':
         entries.append(dict(common, date=receipt_date(order), description=f'Goods received, PO-{order.pk} ({supplier})',
-                            lines=pair(account('inventory'), ap, order.total_cost, f'Goods received from {supplier}',
-                                       supplier=supplier)))
+                            lines=pair(account('inventory'), ap, order.total_cost - tax,
+                                       f'Goods received from {supplier}', supplier=supplier)
+                            + pair(account('vat'), ap, tax, f'VAT on invoice from {supplier}', supplier=supplier)))
     _replace('purchase', order.pk, entries)
 
 

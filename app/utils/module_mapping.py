@@ -233,6 +233,8 @@ MENU_MODULE_MAP = {
     'journal_entry_delete': 16,
     'trial_balance': 16,
     'balance_sheet': 16,
+    'cash_flow_statement': 16,
+    'vat_return': 16,
     'income_statement': 16,
     'books_lock': 16,
     'audit_log': 16,

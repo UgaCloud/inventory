@@ -282,6 +282,63 @@ def balance_sheet_view(request):
                                                                           query=params.urlencode()))
 
 
+def _period(request):
+    today = date.today()
+    start, _ = _date(request, 'start')
+    end, _ = _date(request, 'end')
+    return start or today.replace(day=1), end or today
+
+
+@login_required
+def cash_flow_statement_view(request):
+    from app.services.cash_flow_statement import cash_flow_statement
+    start, end = _period(request)
+    data = cash_flow_statement(start, end)
+    if request.GET.get('export') in ('csv', 'excel', 'pdf'):
+        rows, emphasis = [['Cash at the start', round(data['opening_cash'])]], ['Cash at the start']
+        for s in data['sections']:
+            rows.append([s['title'], ''])
+            rows += [[f"    {r['label']}", round(r['amount'])] for r in s['rows']]
+            label = f"Net cash from {s['title'].lower()}"
+            rows.append([label, round(s['total'])])
+            emphasis.append(label)
+        rows += [['Net change in cash', round(data['net_change'])], ['Cash at the end', round(data['closing_cash'])]]
+        emphasis += ['Net change in cash', 'Cash at the end']
+        return _export(request, _statement_report(
+            'Cash Flow Statement', f'{start:%d %b %Y} to {end:%d %b %Y}', f'cash-flow-{start}-{end}', rows, emphasis,
+            ['Cash = till, mobile money and bank accounts. Money moved between them is not a flow.']))
+    params = request.GET.copy()
+    params.pop('export', None)
+    return render(request, 'finance/accounting/cash_flow_statement.html', dict(data, query=params.urlencode()))
+
+
+@login_required
+def vat_return_view(request):
+    from app.services import vat
+    start, end = _period(request)
+    data = vat.vat_return(start, end)
+    sales = vat.vat_sales(start, end)
+    purchases = vat.vat_purchases(start, end)
+    if request.GET.get('export') in ('csv', 'excel', 'pdf'):
+        rows = [['VAT on sales', round(data['sales_vat'])],
+                ['Less: VAT on cancelled sales', -round(data['cancelled_vat'])],
+                ['Less: VAT on returned goods', -round(data['returned_vat'])],
+                ['Output VAT', round(data['output_vat'])],
+                ['Input VAT on purchases', round(data['input_vat'])],
+                ['VAT payable for the period', round(data['net_vat'])],
+                ['Owed at the start of the period', round(data['owed_before'])],
+                ['Paid in the period', round(data['paid'])],
+                ['Owed at the end of the period', round(data['owed_after'])]]
+        return _export(request, _statement_report(
+            'VAT Return', f'{start:%d %b %Y} to {end:%d %b %Y}', f'vat-return-{start}-{end}', rows,
+            ['Output VAT', 'VAT payable for the period', 'Owed at the end of the period'],
+            ['From the VAT payable account in the journal. A negative amount owed is VAT to claim back.']))
+    params = request.GET.copy()
+    params.pop('export', None)
+    return render(request, 'finance/accounting/vat_return.html', dict(
+        data, sales=sales, purchases=purchases, query=params.urlencode(), enabled=vat.vat_enabled()))
+
+
 # ── Controls: closing date and audit trail (admins) ──────────────────────
 
 def _admin_only(request):

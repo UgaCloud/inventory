@@ -87,6 +87,9 @@ class Product(models.Model):
     blend_wholesale_price = models.PositiveIntegerField(
         null=True, blank=True, verbose_name='Blend price (Wholesale)',
         help_text='Optional: the price of a full blend in this bottle for wholesale customers.')
+    vat_exempt = models.BooleanField(
+        default=False, verbose_name='VAT exempt',
+        help_text='No VAT in its selling price (exempt or zero-rated). Only used when the business is VAT registered.')
     created_at = models.DateTimeField(auto_now_add=True)
 
     @property
