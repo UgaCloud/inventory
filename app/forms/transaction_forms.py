@@ -325,7 +325,7 @@ class TransferRequestForm(forms.ModelForm):
         
         # Validate required date is not in the past
         required_date = cleaned_data.get('required_date')
-        if required_date and required_date < timezone.now().date():
+        if required_date and required_date < timezone.localdate():
             raise forms.ValidationError("Required date cannot be in the past.")
         
         # Validate department is selected

@@ -1,4 +1,5 @@
 """Chart of accounts, journal, manual entries, account ledgers and the trial balance."""
+from django.utils import timezone
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
@@ -224,7 +225,7 @@ def _statement_report(title, subtitle, filename, rows, emphasis, notes=()):
 @login_required
 def income_statement_view(request):
     from app.models.products import StoreLocation
-    today = date.today()
+    today = timezone.localdate()
     start, start_s = _date(request, 'start')
     end, end_s = _date(request, 'end')
     start = start or today.replace(month=1, day=1)
@@ -260,7 +261,7 @@ def income_statement_view(request):
 @login_required
 def balance_sheet_view(request):
     as_of, as_of_s = _date(request, 'as_of')
-    as_of = as_of or date.today()
+    as_of = as_of or timezone.localdate()
     data = accounting.balance_sheet(as_of)
     if request.GET.get('export') in ('csv', 'excel', 'pdf'):
         rows, emphasis = [], []
@@ -283,7 +284,7 @@ def balance_sheet_view(request):
 
 
 def _period(request):
-    today = date.today()
+    today = timezone.localdate()
     start, _ = _date(request, 'start')
     end, _ = _date(request, 'end')
     return start or today.replace(day=1), end or today
@@ -363,7 +364,7 @@ def books_lock_view(request):
         except ValueError:
             messages.error(request, f'"{value}" is not a date.')
             return redirect('books_lock')
-        if day and day >= date.today():
+        if day and day >= timezone.localdate():
             messages.error(request, 'The closing date must be in the past: today is still being recorded.')
             return redirect('books_lock')
         controls.set_lock_date(day, request.user.get_username(), (request.POST.get('note') or '').strip()[:255])

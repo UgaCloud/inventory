@@ -245,7 +245,7 @@ def update_inventory_batches_after_sale(product, store, quantity_sold):
         product=product,
         store=store,
         remaining_quantity__gt=0
-    ).filter(Q(expiry_date__isnull=True) | Q(expiry_date__gte=timezone.now().date()))
+    ).filter(Q(expiry_date__isnull=True) | Q(expiry_date__gte=timezone.localdate()))
     
     batches = batches.order_by('expiry_date', 'received_date')
     

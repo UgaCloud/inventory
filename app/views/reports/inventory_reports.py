@@ -156,7 +156,7 @@ def purchase_details(request):
     Purchase Performance Dashboard view.
     Matches: reports/purchase_details.html
     """
-    today = timezone.now().date()
+    today = timezone.localdate()
 
     # ── Filters from request ────────────────────────────────────────────────
     supplier_id  = request.GET.get('supplier', '')
@@ -408,7 +408,7 @@ def get_purchase_trend_data_corrected(report_type, start_date, end_date):
     """
     if report_type == 'monthly':
         periods = []
-        today = timezone.now().date()
+        today = timezone.localdate()
         
         # Get last 6 months including current
         for i in range(5, -1, -1):
@@ -498,7 +498,7 @@ def get_po_status_data_consistent(start_date, end_date):
         payment_status = 'pending'
         if order.status.lower() == 'completed':
             payment_status = 'paid'
-        elif order.expected_date and order.expected_date < timezone.now().date():
+        elif order.expected_date and order.expected_date < timezone.localdate():
             payment_status = 'overdue'
         
         order_details.append({
@@ -589,7 +589,7 @@ def get_expiry_data_with_correct_status(start_date, end_date):
     """
     Get expiry tracking data with CORRECT status logic
     """
-    today = timezone.now().date()
+    today = timezone.localdate()
     expiry_data = []
     
     # Get all batches, not just recent ones
@@ -722,7 +722,7 @@ def _purchase_export_scope(request):
     if start_date and end_date:
         period_label = f"{start_date:%d %b %Y} to {end_date:%d %b %Y}"
     else:
-        today = timezone.now().date()
+        today = timezone.localdate()
         dates = PurchaseOrder.objects.aggregate(first=Min('purchase_date'), last=Max('purchase_date'))
         start_date = dates['first'] or today
         end_date = max(dates['last'] or today, today)
@@ -744,7 +744,7 @@ def export_purchase_csv(request):
     
     writer = csv.writer(response)
     
-    today = timezone.now().date()
+    today = timezone.localdate()
     start_date, end_date, period_label, filtered_orders = _purchase_export_scope(request)
     
     # Write header information
@@ -1053,7 +1053,7 @@ def export_purchase_pdf(request):
         # Parse dates
         # No (valid) range: all purchases, like the report page (this used to
         # default to the current month, so the export ignored the page)
-        today = timezone.now().date()
+        today = timezone.localdate()
         start_date = end_date = None
         if date_from and date_to:
             try:
@@ -1667,7 +1667,7 @@ def export_purchase_excel(request):
     period = request.GET.get('period', '')
     store_id = request.GET.get('store')
     
-    today = timezone.now().date()
+    today = timezone.localdate()
     start_date, end_date, period_label, filtered_orders = _purchase_export_scope(request)
     
     # Create Excel workbook
@@ -2243,7 +2243,7 @@ def sales_details(request):
 
     # ─── 6. Today's summary (always unfiltered by store/payment/status) ─────────
 
-    today = date.today()
+    today = timezone.localdate()
     today_qs = Sales.objects.filter(sale_date=today, is_cancelled=False)
     today_sales        = today_qs.aggregate(total=Sum('total_amount'))['total'] or 0
     today_transactions = today_qs.count()
@@ -2595,7 +2595,7 @@ def export_sales_pdf(request):
     response['Content-Disposition'] = f'attachment; filename="{filename}"'
     
     # Parse dates
-    today = timezone.now().date()
+    today = timezone.localdate()
     if date_from and date_to:
         try:
             start_date = date.fromisoformat(date_from)
@@ -3364,7 +3364,7 @@ def inventory_details(request):
     Inventory Status Dashboard view.
     Matches: reports/inventory_details.html
     """
-    today = timezone.now().date()
+    today = timezone.localdate()
 
     # ── Filters ─────────────────────────────────────────────────────────────
     store_id      = request.GET.get('store', '')
@@ -3701,7 +3701,7 @@ def export_inventory_pdf(request):
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         
         # Get current date for report
-        today = timezone.now().date()
+        today = timezone.localdate()
         
         # Create PDF directly with response
         doc = SimpleDocTemplate(response, pagesize=letter, 
@@ -4399,7 +4399,7 @@ def transfer_details(request):
     Transfer & Movement Reports view.
     Matches: reports/transfer_details.html
     """
-    today = timezone.now().date()
+    today = timezone.localdate()
 
     # ── Filters ──────────────────────────────────────────────────────────────
     from_store_id = request.GET.get('from_store', '')
@@ -4580,7 +4580,7 @@ def export_transfer_pdf(request):
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         
         # Parse dates
-        today = timezone.now().date()
+        today = timezone.localdate()
         if date_from and date_to:
             try:
                 start_date = date.fromisoformat(date_from)
@@ -5304,7 +5304,7 @@ def stockadj_details(request):
     Stock Adjustment Reports view.
     Matches: reports/stockadj_details.html
     """
-    today = timezone.now().date()
+    today = timezone.localdate()
 
     # ── Filters ──────────────────────────────────────────────────────────────
     store_id        = request.GET.get('store_id', '')
@@ -5552,7 +5552,7 @@ def export_stockadj_pdf(request):
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         
         # Parse dates
-        today = timezone.now().date()
+        today = timezone.localdate()
         if date_from and date_to:
             try:
                 start_date = date.fromisoformat(date_from)
@@ -6148,7 +6148,7 @@ def purchase_cost_per_base_unit(purchase_items):
 
 @login_required
 def financial_details(request):
-    end_date = timezone.now().date()
+    end_date = timezone.localdate()
     start_date = end_date - timedelta(days=90)
 
     date_range = request.GET.get('date_range')
@@ -6230,7 +6230,7 @@ def calculate_accounts_receivable(store_filter):
     total_ar = ar_sales.aggregate(total=Sum('balance'))['total'] or Decimal('0')
     
     # Categorize by aging
-    today = timezone.now().date()
+    today = timezone.localdate()
     aging_buckets = {
         'current': {'amount': Decimal('0'), 'count': 0},
         '1_30': {'amount': Decimal('0'), 'count': 0},
@@ -6276,7 +6276,7 @@ def calculate_accounts_receivable(store_filter):
 
 @login_required
 def export_financial_report(request, format):
-    end_date = timezone.now().date()
+    end_date = timezone.localdate()
     start_date = end_date - timedelta(days=90)
 
     sales_items = SalesItem.objects.filter(
@@ -6395,7 +6395,7 @@ def productmaster_details(request):
     no_barcode_count = total_products - barcode_count
     
     # 9. Creation statistics
-    today = timezone.now().date()
+    today = timezone.localdate()
     month_start = today.replace(day=1)
     week_start = today - timedelta(days=today.weekday())
     
@@ -6558,7 +6558,7 @@ def get_product_statistics(request):
     """API endpoint for product statistics"""
     from django.http import JsonResponse
     
-    today = timezone.now().date()
+    today = timezone.localdate()
     month_start = today.replace(day=1)
     
     stats = {
@@ -6589,7 +6589,7 @@ def export_productmaster_pdf(request):
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         
         # Get current date
-        today = timezone.now().date()
+        today = timezone.localdate()
         
         # Create PDF
         doc = SimpleDocTemplate(response, pagesize=letter, 
@@ -7342,7 +7342,7 @@ def reorder_details(request):
     stores = StoreLocation.objects.filter(is_active=True)
     
     # Get current date for calculations
-    today = timezone.now().date()
+    today = timezone.localdate()
     
     # 1. BELOW REORDER LEVEL ITEMS
     below_reorder_items = []
@@ -7587,7 +7587,7 @@ def export_reorder_pdf(request):
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         
         # Get current date
-        today = timezone.now().date()
+        today = timezone.localdate()
         
         # Create PDF
         doc = SimpleDocTemplate(response, pagesize=letter, 
@@ -8217,7 +8217,7 @@ def stocklocation_details(request):
     Stock Location Performance Dashboard view.
     Matches: reports/stocklocation_details.html
     """
-    today = timezone.now().date()
+    today = timezone.localdate()
 
     # ── Filters ──────────────────────────────────────────────────────────────
     branch_id        = request.GET.get('branch', '')
@@ -8533,7 +8533,7 @@ def export_stocklocation_pdf(request):
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         
         # Get current date
-        today = timezone.now().date()
+        today = timezone.localdate()
         
         # Create PDF
         doc = SimpleDocTemplate(response, pagesize=letter, 

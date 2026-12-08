@@ -162,21 +162,21 @@ class InventoryBatch(models.Model):
 
     @property
     def is_expired(self):
-        return self.expiry_date and self.expiry_date < date.today()
+        return self.expiry_date and self.expiry_date < timezone.localdate()
 
     @property
     def days_to_expiry(self):
         if self.expiry_date:
-            return (self.expiry_date - date.today()).days
+            return (self.expiry_date - timezone.localdate()).days
         return None
 
     @classmethod
     def expiring_soon(cls, days=30):
-        return cls.objects.filter(expiry_date__gte=date.today(), expiry_date__lte=date.today() + timedelta(days=days))
+        return cls.objects.filter(expiry_date__gte=timezone.localdate(), expiry_date__lte=timezone.localdate() + timedelta(days=days))
 
     @classmethod
     def expired(cls):
-        return cls.objects.filter(expiry_date__lt=date.today())
+        return cls.objects.filter(expiry_date__lt=timezone.localdate())
 
     @property
     def total_inventory_value(self):
@@ -238,7 +238,7 @@ class Sales(models.Model):
 
     def _next_receipt_no(self):
         """Next free number for this store prefix and year, e.g. ALP2026-0007."""
-        current_year = date.today().year
+        current_year = timezone.localdate().year
 
         if hasattr(self.store, 'code') and self.store.code:
             store_prefix = self.store.code[:3].upper()
