@@ -3739,3 +3739,45 @@ class ExpenseReportTests(TestCase):
         self.assertContains(page, 'Fuel')
         for fmt in ('csv', 'excel', 'pdf'):
             self.assertEqual(self.client.get(url + f'&export={fmt}').status_code, 200, fmt)
+
+
+class DefaultDataTests(TestCase):
+    """app/fixtures/defaults.json and `manage.py load_defaults`."""
+
+    def counts(self):
+        from django.contrib.auth.models import Group
+        from app.models.expense import ExpenseCategory
+        from app.models.finance import PaymentMethod
+        from app.models.human_resource import Role, RoleModule
+        return [m.objects.count() for m in (PaymentMethod, UnitOfMeasure, ExpenseCategory, StoreLocation,
+                                             Group, Role, RoleModule)]
+
+    def test_fixture_loads_on_an_empty_database(self):
+        from django.core.management import call_command
+        from app.models.finance import PaymentMethod
+        from app.models.human_resource import Role
+        call_command('loaddata', 'defaults', verbosity=0)
+        self.assertTrue(PaymentMethod.objects.filter(name='Cash', is_default=True).exists())
+        self.assertTrue(PaymentMethod.objects.filter(name='Bank').exists())
+        self.assertEqual(set(Role.objects.values_list('name', flat=True)),
+                         {'Admin', 'Manager', 'Accountant', 'Sales', 'Stores'})
+        self.assertEqual(Role.objects.get(name='Admin').group.name, 'Admin')
+        self.assertEqual(len(Role.objects.get(name='Admin').get_module_ids()), 16)
+        self.assertEqual(StoreLocation.objects.get(is_default=True).branch.name, 'Main Branch')
+
+    def test_load_defaults_adds_only_what_is_missing(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from app.models.finance import PaymentMethod
+        own = PaymentMethod.objects.create(name='Cash', description='ours', is_default=False)
+        PaymentMethod.objects.create(name='Petty cash', is_default=True)
+        call_command('load_defaults', stdout=StringIO())
+        first = self.counts()
+        own.refresh_from_db()
+        self.assertEqual((own.description, own.is_default), ('ours', False))      # left as it was
+        self.assertEqual(PaymentMethod.objects.filter(is_default=True).count(), 1)  # still one default
+        call_command('load_defaults', stdout=StringIO())
+        self.assertEqual(self.counts(), first)                                      # nothing added twice
+        out = StringIO()
+        call_command('load_defaults', '--dry-run', stdout=out)
+        self.assertIn('Would add 0', out.getvalue())
