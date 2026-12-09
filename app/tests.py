@@ -3781,3 +3781,63 @@ class DefaultDataTests(TestCase):
         out = StringIO()
         call_command('load_defaults', '--dry-run', stdout=out)
         self.assertIn('Would add 0', out.getvalue())
+
+
+class SeedDemoTests(TestCase):
+    """`manage.py seed_demo`: the sample business for the Render demo."""
+
+    def seed(self, **env):
+        from io import StringIO
+        from unittest import mock
+        from django.core.management import call_command
+        out = StringIO()
+        with mock.patch.dict('os.environ', env):
+            call_command('seed_demo', '--days', '8', stdout=out)
+        return out.getvalue()
+
+    def setUp(self):
+        from io import StringIO
+        from django.core.management import call_command
+        call_command('load_defaults', stdout=StringIO())
+
+    def test_sample_business_is_consistent(self):
+        from datetime import timedelta
+        from django.contrib.auth.models import User
+        from django.db.models import F, Sum, Min, Max
+        from django.utils import timezone
+        from app.models.accounting import JournalLine
+        from app.models.customers import Customer
+        self.seed(DEMO_PASSWORD='demo-pass')
+        today = timezone.localdate()
+        span = Sales.objects.aggregate(a=Min('sale_date'), b=Max('sale_date'))
+        self.assertGreater(Sales.objects.count(), 20)
+        self.assertEqual(span['a'], today - timedelta(days=8))        # spread over the days, not all today
+        self.assertLessEqual(span['b'], today)
+        totals = JournalLine.objects.aggregate(d=Sum('debit'), c=Sum('credit'))
+        self.assertEqual(totals['d'], totals['c'])                      # the books balance
+        self.assertFalse(Sales.objects.filter(total_amount__lt=F('amount_paid')).exists())
+        for c in Customer.objects.exclude(credit_limit=None):
+            owed = Sales.objects.filter(customer=c).aggregate(n=Sum('balance'))['n'] or 0
+            self.assertLessEqual(owed, c.credit_limit)                  # credit limits respected
+        demo = User.objects.get(username='demo')
+        self.assertTrue(demo.check_password('demo-pass'))
+        self.assertTrue(demo.groups.filter(name='Admin').exists())
+        self.assertTrue(User.objects.get(username='cashier').groups.filter(name='Sales').exists())
+
+    def test_second_run_adds_nothing_but_updates_the_password(self):
+        from django.contrib.auth.models import User
+        self.seed(DEMO_PASSWORD='first')
+        n = Sales.objects.count()
+        out = self.seed(DEMO_PASSWORD='second')
+        self.assertIn('not added', out)
+        self.assertEqual(Sales.objects.count(), n)
+        self.assertTrue(User.objects.get(username='storekeeper').check_password('second'))
+
+    def test_without_a_password_the_demo_users_cannot_sign_in(self):
+        import os
+        from unittest import mock
+        from django.contrib.auth.models import User
+        with mock.patch.dict('os.environ'):
+            os.environ.pop('DEMO_PASSWORD', None)
+            self.seed()
+        self.assertFalse(User.objects.get(username='demo').has_usable_password())
