@@ -1,0 +1,31 @@
+# Render Blueprint for the demo: a web service and a free Postgres database.
+# Render dashboard > New > Blueprint > pick this repository. When asked,
+# enter DEMO_PASSWORD: the password of the demo logins (demo, cashier,
+# storekeeper). The first deploy adds the default data and a sample business.
+services:
+  - type: web
+    name: inventory-demo
+    runtime: python
+    plan: free
+    buildCommand: ./build.sh
+    startCommand: gunicorn core.wsgi:application --workers 2 --timeout 120
+    healthCheckPath: /login/
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: DJANGO_SETTINGS_MODULE
+        value: core.settings.render
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: inventory-demo-db
+          property: connectionString
+      - key: DEMO_PASSWORD
+        sync: false
+
+databases:
+  - name: inventory-demo-db
+    plan: free
+    databaseName: inventory
+    user: inventory
