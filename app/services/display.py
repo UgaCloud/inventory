@@ -77,6 +77,82 @@ def display_unit(store):
     return first.product.get_base_unit() if first else None
 
 
+def by_brand(store):
+    """
+    What is left in the store's display, per poured product (brand): an
+    ESTIMATE, since quick blends do not say what is in them. Each quick
+    blend is taken to draw on every product in the display in proportion
+    to how much of it is there; a blend sold before its bottles were
+    recorded as poured is taken out of the next pours. The rows add up to
+    the display's total (level()), which is exact; the value is split by
+    each product's quantity left at its own pour cost.
+
+    Returns (rows, shortfall): rows of {product, poured, left, value,
+    share} with something left, largest first; shortfall = quantity sold
+    beyond everything poured (the display is overdrawn).
+    """
+    from app.models.blends import DisplayPour
+    events = [(p.created_at, 0, p.pk, p.product, p.quantity, p.cost)
+              for p in DisplayPour.objects.filter(store=store).select_related('product')]
+    events += [(l.order.created_at, 1, l.pk, None, l.display_quantity, None)
+               for l in quick_lines(store).select_related('order')]
+    events.sort(key=lambda e: (e[0], e[1], e[2]))
+
+    left, poured, cost, products = defaultdict(lambda: D0), defaultdict(int), defaultdict(lambda: D0), {}
+    shortfall = D0
+    for _, kind, _, product, quantity, pour_cost in events:
+        if kind == 0:
+            products[product.pk] = product
+            poured[product.pk] += quantity
+            cost[product.pk] += Decimal(pour_cost or 0)
+            covered = min(shortfall, Decimal(quantity))      # sold before it was recorded
+            shortfall -= covered
+            left[product.pk] += Decimal(quantity) - covered
+            continue
+        total = sum(left.values())
+        take = min(Decimal(quantity), total)
+        if total > 0:
+            for pid in list(left):
+                left[pid] -= take * left[pid] / total
+        shortfall += Decimal(quantity) - take
+
+    _, value = level(store)
+    weights = {pid: left[pid] * (cost[pid] / poured[pid]) for pid in left if poured[pid] and left[pid] > 0}
+    weight_total = sum(weights.values())
+    total_left = sum(q for q in left.values() if q > 0)
+    rows = []
+    for pid, q in left.items():
+        if q <= Decimal('0.5'):
+            continue
+        rows.append({'product': products[pid], 'poured': poured[pid],
+                     'left': int(q.quantize(Decimal(1), rounding=ROUND_HALF_UP)),
+                     'value': (value * weights.get(pid, D0) / weight_total) if weight_total else D0,
+                     'share': (q / total_left * 100) if total_left else D0})
+    rows.sort(key=lambda r: -r['left'])
+    return rows, int(shortfall)
+
+
+def displays(stores=None):
+    """Every store's display now: exact totals and the per-brand estimate."""
+    from app.models.products import StoreLocation
+    out = []
+    for store in (stores if stores is not None else StoreLocation.objects.filter(is_active=True).order_by('name')):
+        unit = display_unit(store)
+        if unit is None:
+            continue
+        quantity, value = level(store)
+        brands, shortfall = by_brand(store)
+        out.append({'store': store, 'unit': unit, 'quantity': quantity, 'value': value,
+                    'per_unit': unit_cost(store), 'brands': brands, 'shortfall': shortfall})
+    return out
+
+
+def total_value():
+    """Value of the perfume in every display (what the balance sheet shows as Perfume in display)."""
+    from app.models.products import StoreLocation
+    return sum((level(s)[1] for s in StoreLocation.objects.filter(display_pours__isnull=False).distinct()), D0)
+
+
 # ── Pouring ──────────────────────────────────────────────────────────────
 
 def _ref(pour):

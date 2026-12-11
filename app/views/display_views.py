@@ -16,18 +16,6 @@ from app.services.daily_cash import is_admin_user
 from app.views.blend_views import _blends_off
 
 
-def _store_levels(stores):
-    rows = []
-    for store in stores:
-        quantity, value = display.level(store)
-        unit = display.display_unit(store)
-        if unit is None and not quantity:
-            continue
-        rows.append({'store': store, 'quantity': quantity, 'value': value, 'unit': unit,
-                     'per_unit': display.unit_cost(store)})
-    return rows
-
-
 @login_required
 def display_view(request):
     if (off := _blends_off(request)):
@@ -59,7 +47,7 @@ def display_view(request):
     default_store = stores.filter(pk=selected).first() if selected.isdigit() else stores.first()
     return render(request, 'sales/display.html', {
         'stores': stores, 'selected_store': selected, 'default_store': default_store,
-        'levels': _store_levels(stores), 'pours': pours[:100],
+        'displays': display.displays(stores), 'pours': pours[:100],
         'products': display.pourable_products(), 'can_undo': is_admin_user(request.user),
     })
 
@@ -95,4 +83,4 @@ def blend_sales_report_view(request):
     stores = StoreLocation.objects.filter(is_active=True).order_by('name')
     return render(request, 'reports/blend_sales.html', dict(
         report, start=start, end=end, period=period, stores=stores, selected_store=store_id,
-        levels=_store_levels(stores.filter(pk=int(store_id)) if store_id.isdigit() else stores)))
+        displays=display.displays(stores.filter(pk=int(store_id)) if store_id.isdigit() else stores)))

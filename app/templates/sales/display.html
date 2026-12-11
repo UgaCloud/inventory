@@ -11,26 +11,6 @@
     </div>
 </div>
 
-{% if levels %}
-<div class="row">
-    {% for row in levels %}
-    <div class="col-md-4">
-        <div class="card {% if row.quantity < 0 %}border-danger{% endif %}">
-            <div class="card-body">
-                <p class="text-muted mb-1">In the display at {{ row.store.name }}</p>
-                <h3 class="{% if row.quantity < 0 %}text-danger{% endif %}">{{ row.quantity|intcomma }} {{ row.unit|default:"" }}</h3>
-                <p class="mb-0 fs-13">Worth {{ row.value|floatformat:0|intcomma }}/-
-                    {% if row.per_unit %}<span class="text-muted">({{ row.per_unit|floatformat:1|intcomma }} per {{ row.unit|default:"unit" }})</span>{% endif %}</p>
-                {% if row.quantity < 0 %}
-                <p class="text-danger fs-12 mb-0 mt-1">More has been sold in quick blends than was poured: record the bottles that were poured.</p>
-                {% endif %}
-            </div>
-        </div>
-    </div>
-    {% endfor %}
-</div>
-{% endif %}
-
 <div class="card">
     <div class="card-header"><h5 class="card-title mb-0">Record a pour</h5></div>
     <div class="card-body">
@@ -71,6 +51,8 @@
         {% endif %}
     </div>
 </div>
+
+{% include 'sales/_display_stock.html' %}
 
 <div class="card">
     <div class="card-header d-flex justify-content-between align-items-center">

@@ -3957,3 +3957,51 @@ class QuickBlendTests(TestCase):
             self.assertEqual(r.status_code, 200, q)
         self.assertFalse(Sales.objects.exists())
         self.assertEqual(self.stock(self.bottle), 10)
+
+    def add_musk(self):
+        # A second perfume, 100 per ml, also bought in 500 ml bottles
+        musk = self.make_product('Musk', self.ml, 200, stock=1000, cost=100)
+        ProductUnitPrice.objects.create(product=musk, unit=self.bottle500, conversion_factor=500, price=70000)
+        return musk
+
+    def test_display_by_brand_shares_blends_in_proportion_and_adds_up(self):
+        from app.services import display
+        musk = self.add_musk()
+        self.pour(1)                                                        # Oud 500 ml, 150,000
+        self.pour(1, product=musk)                                          # Musk 500 ml, 50,000
+        self.sell(self.quick(3), total=75000)                               # 18 ml at 200 average
+        quantity, value = display.level(self.store)
+        self.assertEqual((quantity, value), (982, Decimal(196400)))
+        rows, shortfall = display.by_brand(self.store)
+        self.assertEqual(shortfall, 0)
+        self.assertEqual({r['product'].name: r['left'] for r in rows}, {'Oud': 491, 'Musk': 491})
+        self.assertEqual(sum(r['left'] for r in rows), quantity)           # estimates add up to the exact total
+        self.assertAlmostEqual(float(sum(r['value'] for r in rows)), 196400, places=2)
+        values = {r['product'].name: round(r['value']) for r in rows}
+        self.assertEqual(values, {'Oud': 147300, 'Musk': 49100})            # each at its own cost
+        self.assertEqual({round(r['share']) for r in rows}, {50})
+
+    def test_display_by_brand_covers_blends_sold_before_the_pour(self):
+        from app.services import display
+        self.sell(self.quick(3), total=75000)                               # nothing poured yet
+        rows, shortfall = display.by_brand(self.store)
+        self.assertEqual((rows, shortfall), ([], 18))
+        self.pour(1)
+        rows, shortfall = display.by_brand(self.store)
+        self.assertEqual(([(r['product'].name, r['left']) for r in rows], shortfall), ([('Oud', 482)], 0))
+
+    def test_display_stock_shows_on_the_pages_and_in_stock_value(self):
+        musk = self.add_musk()
+        self.pour(2)
+        self.pour(1, product=musk)
+        self.sell(self.quick(5), total=125000)
+        page = self.client.get(reverse('display_pours'))
+        self.assertContains(page, 'Left (estimate)')
+        self.assertContains(page, 'Musk')
+        self.assertEqual([b['product'].name for b in page.context['displays'][0]['brands']], ['Oud', 'Musk'])
+        report = self.client.get(reverse('blend_sales_report'))
+        self.assertContains(report, 'In the display at Shop')
+        overview = self.client.get(reverse('all_stores_inventory'))
+        from app.services import display
+        self.assertEqual(overview.context['display_value'], display.level(self.store)[1])
+        self.assertContains(overview, 'of perfume in blend displays')
