@@ -3760,9 +3760,11 @@ class DefaultDataTests(TestCase):
         self.assertTrue(PaymentMethod.objects.filter(name='Cash', is_default=True).exists())
         self.assertTrue(PaymentMethod.objects.filter(name='Bank').exists())
         self.assertEqual(set(Role.objects.values_list('name', flat=True)),
-                         {'Admin', 'Manager', 'Accountant', 'Sales', 'Stores'})
+                         {'Admin', 'Manager', 'Accountant', 'Sales', 'Stores', 'Cashier'})
         self.assertEqual(Role.objects.get(name='Admin').group.name, 'Admin')
-        self.assertEqual(len(Role.objects.get(name='Admin').get_module_ids()), 16)
+        self.assertEqual(len(Role.objects.get(name='Admin').get_module_ids()), 18)
+        self.assertIn(18, Role.objects.get(name='Stores').get_module_ids())
+        self.assertEqual(Role.objects.get(name='Cashier').get_module_ids(), [4, 13, 17])
         self.assertEqual(StoreLocation.objects.get(is_default=True).branch.name, 'Main Branch')
 
     def test_load_defaults_adds_only_what_is_missing(self):
@@ -3841,3 +3843,989 @@ class SeedDemoTests(TestCase):
             os.environ.pop('DEMO_PASSWORD', None)
             self.seed()
         self.assertFalse(User.objects.get(username='demo').has_usable_password())
+
+
+from django.utils import timezone  # noqa: E402
+
+
+class QuickBlendTests(TestCase):
+    """Quick blends sold from the shop's display, and pouring bottles into it (app/services/display.py)."""
+
+    setUp_blends = BlendTests.setUp
+    make_product = BlendTests.make_product
+    stock = BlendTests.stock
+    post_data = BlendTests.post_data
+    errors = BlendTests.errors
+
+    def setUp(self):
+        self.setUp_blends()
+        # Oud: kept in ml, bought in 500 ml bottles at 300 per ml
+        self.bottle500 = UnitOfMeasure.objects.create(name='Bottle 500 ml', abbreviation='btl')
+        self.oud = self.make_product('Oud', self.ml, 500, stock=2000, cost=300)
+        ProductUnitPrice.objects.create(product=self.oud, unit=self.bottle500, conversion_factor=500, price=200000)
+
+    def quick(self, quantity, level='RETAIL', bottle=None):
+        return {'quick': True, 'bottle': (bottle or self.bottle).pk, 'level': level, 'quantity': quantity}
+
+    def sell(self, *blends, total=0):
+        r = self.client.post(reverse('record_sale'), self.post_data(list(blends), total=total))
+        self.assertEqual(r.status_code, 302, self.errors(r))
+        return Sales.objects.order_by('-id').first()
+
+    def pour(self, bottles=1, product=None, unit=None):
+        from app.services import display
+        return display.record_pour(
+            self.store, product or self.oud, unit or self.bottle500, bottles, user=self.user)
+
+    def balance(self, key):
+        from django.db.models import Sum
+        from app.models.accounting import JournalLine
+        from app.services.accounting import account
+        t = JournalLine.objects.filter(account=account(key)).aggregate(d=Sum('debit'), c=Sum('credit'))
+        return (t['d'] or 0) - (t['c'] or 0)
+
+    def test_pour_takes_whole_bottles_out_of_stock_into_the_display(self):
+        from app.services import display
+        pour = self.pour(2)
+        self.assertEqual((pour.quantity, pour.cost), (1000, 300000))
+        self.assertEqual(self.stock(self.oud), 1000)
+        self.assertEqual(display.level(self.store), (1000, Decimal(300000)))
+        self.assertEqual(self.balance('display_stock'), 300000)            # moved, not spent:
+        self.assertEqual(self.balance('cogs'), 0)                          # no cost of goods yet
+
+    def test_pour_refuses_part_bottles_too_many_and_mixed_units(self):
+        from django.core.exceptions import ValidationError
+        for kwargs in ({'unit': self.ml},                                  # ml is not a bottle size
+                       {'bottles': 5},                                     # only 4 bottles in stock
+                       {'bottles': 0}):
+            with self.assertRaises(ValidationError):
+                self.pour(**kwargs)
+        self.pour(1)
+        grams = UnitOfMeasure.objects.create(name='Gram', abbreviation='g')
+        tub = UnitOfMeasure.objects.create(name='Tub 100 g', abbreviation='tub')
+        musk = self.make_product('Musk paste', grams, 100, stock=500, cost=50)
+        ProductUnitPrice.objects.create(product=musk, unit=tub, conversion_factor=100, price=5000)
+        with self.assertRaises(ValidationError) as e:                       # the display is in ml
+            self.pour(1, product=musk, unit=tub)
+        self.assertIn('measured in ml', str(e.exception))
+        self.assertEqual(self.stock(self.oud), 1500)
+
+    def test_quick_blend_takes_bottles_and_display_at_the_average_cost(self):
+        from app.services import display
+        from app.services.profit import profit_and_loss
+        # The empty bottles' purchase cost (500 each), as the profit report reads it
+        supplier = Supplier.objects.create(name='Bottle Co')
+        order = PurchaseOrder.objects.create(supplier=supplier, store=self.store, status='PENDING', recorded_by='x')
+        PurchaseOrderItem.objects.create(order=order, product=self.bottle, unit=self.piece, quantity=10, unit_cost=500)
+        self.pour(1)                                                        # 500 ml at 300 = 150,000
+        sale = self.sell(self.quick(3), total=75000)
+        self.assertEqual((sale.total_amount, sale.balance), (75000, 0))    # 3 x 25,000
+        line = sale.items.get()
+        self.assertEqual((line.quantity, line.display_quantity, line.display_cost), (3, 18, 5400))
+        self.assertEqual(self.stock(self.bottle), 7)                       # 3 empty bottles out
+        self.assertEqual(self.stock(self.oud), 1500)                       # stock bottles untouched
+        self.assertEqual(display.level(self.store), (482, Decimal(144600)))
+        self.assertEqual(self.balance('display_stock'), 144600)
+        self.assertEqual(self.balance('cogs'), 5400 + 3 * 500)             # perfume + empty bottles
+        today = timezone.localdate()
+        pl = profit_and_loss(today, today)
+        self.assertEqual(pl['total_revenue'], 75000)
+        self.assertEqual(pl['total_cogs'], 5400 + 3 * 500)
+        self.assertEqual(pl['uncosted_revenue'], 0)
+
+    def test_two_quick_blends_and_a_mixed_blend_in_one_sale(self):
+        self.pour(1)
+        blend = {'recipe': None, 'bottle': self.bottle.pk,
+                 'ingredients': [{'product': self.dior.pk, 'quantity': 4}, {'product': self.ck.pk, 'quantity': 2}]}
+        sale = self.sell(self.quick(2), self.quick(1, level='WHOLESALE'), blend, total=0)
+        self.assertEqual(sale.total_amount, 2 * 25000 + 20000 + 25000)
+        self.assertEqual(self.stock(self.bottle), 6)                       # 2 + 1 + 1 bottles
+        self.assertEqual(sum(i.display_quantity for i in sale.items.all()), 18)
+        self.assertEqual(sale.number_of_items, 3)
+
+    def test_cancelling_puts_the_blend_back_in_the_display(self):
+        from app.services import display
+        self.pour(1)
+        sale = self.sell(self.quick(2), total=50000)
+        r = self.client.post(reverse('cancel_sale', args=[sale.pk]), {'reason': 'Wrong size'})
+        self.assertEqual(r.status_code, 302)
+        sale.refresh_from_db()
+        self.assertTrue(sale.is_cancelled)
+        self.assertEqual(display.level(self.store), (500, Decimal(150000)))
+        self.assertEqual(self.balance('display_stock'), 150000)
+        self.assertEqual(self.stock(self.bottle), 10)
+
+    def test_sold_before_any_pour_is_uncosted_then_overdrawn_uses_the_average(self):
+        from app.services import display
+        from app.services.profit import profit_and_loss
+        first = self.sell(self.quick(1), total=25000).items.get()
+        self.assertIsNone(first.display_cost)                              # nothing ever poured
+        today = timezone.localdate()
+        self.assertEqual(profit_and_loss(today, today)['uncosted_revenue'], 25000)
+        self.pour(1)                                                        # 500 ml at 300
+        Product.objects.filter(pk=self.bottle.pk).update(blend_capacity=400)
+        self.sell(self.quick(2), total=50000)                              # 800 ml from 494: overdrawn
+        third = self.sell(self.quick(1), total=25000).items.get()
+        self.assertEqual(third.display_cost, 400 * 300)                    # average of all pours
+        self.assertLess(display.level(self.store)[0], 0)
+
+    def test_undo_pour_is_for_admins_and_puts_the_bottles_back(self):
+        from app.models.blends import DisplayPour
+        from app.models.human_resource import Role
+        pour = self.pour(2)
+        clerk = User.objects.create_user('clerk', 'c@example.com', 'pw')
+        Role.objects.create(name='Sales').apply_to_user(clerk)
+        self.client.force_login(clerk)
+        self.client.post(reverse('display_pour_undo', args=[pour.pk]))
+        self.assertTrue(DisplayPour.objects.filter(pk=pour.pk).exists())
+        self.client.force_login(self.user)
+        self.client.post(reverse('display_pour_undo', args=[pour.pk]))
+        self.assertFalse(DisplayPour.objects.exists())
+        self.assertEqual(self.stock(self.oud), 2000)
+        self.assertEqual(self.balance('display_stock'), 0)
+
+    def test_pages_and_report(self):
+        from app.services import display
+        r = self.client.post(reverse('display_pours'), {'store': self.store.pk, 'product': self.oud.pk,
+                                                        'unit': self.bottle500.pk, 'bottles': '1', 'note': 'Morning'})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.stock(self.oud), 1500)
+        self.sell(self.quick(3), total=75000)
+        page = self.client.get(reverse('display_pours'))
+        self.assertContains(page, 'Oud')
+        self.assertContains(page, '482')                                    # ml left in the display
+        for period in ('day', 'week', 'month'):
+            r = self.client.get(reverse('blend_sales_report'), {'period': period})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.context['totals']['quick_pieces'], 3)
+            self.assertEqual(r.context['totals']['revenue'], 75000)
+            self.assertEqual(r.context['totals']['bottles'], 1)
+        report = display.blend_sales(timezone.localdate(), timezone.localdate())
+        self.assertEqual(report['by_size'][0]['pieces'], 3)
+        self.assertEqual(self.client.get(reverse('record_sale')).status_code, 200)
+
+    def test_rebuilding_the_journal_keeps_the_display(self):
+        from app.services import accounting
+        self.pour(1)
+        self.sell(self.quick(3), total=75000)
+        before = (self.balance('display_stock'), self.balance('cogs'))
+        accounting.rebuild_all()
+        self.assertEqual((self.balance('display_stock'), self.balance('cogs')), before)
+        self.assertEqual(before, (144600, 5400 + 3 * 500))
+
+    def test_quick_blend_rejects_a_bad_quantity(self):
+        for q in (0, -1, '2.5', None):
+            r = self.client.post(reverse('record_sale'), self.post_data([self.quick(q)], total=0))
+            self.assertEqual(r.status_code, 200, q)
+        self.assertFalse(Sales.objects.exists())
+        self.assertEqual(self.stock(self.bottle), 10)
+
+    def add_musk(self):
+        # A second perfume, 100 per ml, also bought in 500 ml bottles
+        musk = self.make_product('Musk', self.ml, 200, stock=1000, cost=100)
+        ProductUnitPrice.objects.create(product=musk, unit=self.bottle500, conversion_factor=500, price=70000)
+        return musk
+
+    def test_display_by_brand_shares_blends_in_proportion_and_adds_up(self):
+        from app.services import display
+        musk = self.add_musk()
+        self.pour(1)                                                        # Oud 500 ml, 150,000
+        self.pour(1, product=musk)                                          # Musk 500 ml, 50,000
+        self.sell(self.quick(3), total=75000)                               # 18 ml at 200 average
+        quantity, value = display.level(self.store)
+        self.assertEqual((quantity, value), (982, Decimal(196400)))
+        rows, shortfall = display.by_brand(self.store)
+        self.assertEqual(shortfall, 0)
+        self.assertEqual({r['product'].name: r['left'] for r in rows}, {'Oud': 491, 'Musk': 491})
+        self.assertEqual(sum(r['left'] for r in rows), quantity)           # estimates add up to the exact total
+        self.assertAlmostEqual(float(sum(r['value'] for r in rows)), 196400, places=2)
+        values = {r['product'].name: round(r['value']) for r in rows}
+        self.assertEqual(values, {'Oud': 147300, 'Musk': 49100})            # each at its own cost
+        self.assertEqual({round(r['share']) for r in rows}, {50})
+
+    def test_display_by_brand_covers_blends_sold_before_the_pour(self):
+        from app.services import display
+        self.sell(self.quick(3), total=75000)                               # nothing poured yet
+        rows, shortfall = display.by_brand(self.store)
+        self.assertEqual((rows, shortfall), ([], 18))
+        self.pour(1)
+        rows, shortfall = display.by_brand(self.store)
+        self.assertEqual(([(r['product'].name, r['left']) for r in rows], shortfall), ([('Oud', 482)], 0))
+
+    def test_display_stock_shows_on_the_pages_and_in_stock_value(self):
+        musk = self.add_musk()
+        self.pour(2)
+        self.pour(1, product=musk)
+        self.sell(self.quick(5), total=125000)
+        page = self.client.get(reverse('display_pours'))
+        self.assertContains(page, 'Left (estimate)')
+        self.assertContains(page, 'Musk')
+        self.assertEqual([b['product'].name for b in page.context['displays'][0]['brands']], ['Oud', 'Musk'])
+        report = self.client.get(reverse('blend_sales_report'))
+        self.assertContains(report, 'In the display at Shop')
+        overview = self.client.get(reverse('all_stores_inventory'))
+        from app.services import display
+        self.assertEqual(overview.context['display_value'], display.level(self.store)[1])
+        self.assertContains(overview, 'of perfume in blend displays')
+
+
+class PriceSetupTests(TestCase):
+    """Prices with a new product (Add Product) and the Price List page (app/services/pricing.py)."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser('prices', 'p@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.carton = UnitOfMeasure.objects.create(name='Carton', abbreviation='ctn')
+
+    def add(self, **prices):
+        data = {'name': 'Soap', 'sku': '', 'brand': '', 'barcode': '', 'description': '', 'is_active': 'on'}
+        data.update({f'price-{k}': v for k, v in prices.items()})
+        return self.client.post(reverse('add_products_page'), data)
+
+    def prices(self, product):
+        return sorted((p.unit.name, int(p.conversion_factor), p.price_level, int(p.price))
+                      for p in product.unit_prices.select_related('unit'))
+
+    def test_new_product_is_saved_with_its_prices(self):
+        r = self.add(base_unit=self.piece.pk, retail_price=4500, wholesale_price=4100,
+                     bulk_unit=self.carton.pk, bulk_factor=24, bulk_retail_price=105000, bulk_wholesale_price=98000)
+        self.assertEqual(r.status_code, 302)
+        product = Product.objects.get(name='Soap')
+        self.assertEqual(self.prices(product), [
+            ('Carton', 24, 'RETAIL', 105000), ('Carton', 24, 'WHOLESALE', 98000),
+            ('Piece', 1, 'RETAIL', 4500), ('Piece', 1, 'WHOLESALE', 4100)])
+        self.assertEqual(product.get_base_unit(), self.piece)
+
+    def test_base_unit_and_retail_price_are_required_and_nothing_is_half_saved(self):
+        for prices in ({}, {'base_unit': self.piece.pk},
+                       {'base_unit': self.piece.pk, 'retail_price': 4500, 'bulk_unit': self.carton.pk},
+                       {'base_unit': self.piece.pk, 'retail_price': 4500, 'bulk_unit': self.piece.pk,
+                        'bulk_factor': 24, 'bulk_retail_price': 1000}):
+            r = self.add(**prices)
+            self.assertEqual(r.status_code, 200, prices)
+            self.assertTrue(r.context['reopen_add'])
+        self.assertFalse(Product.objects.exists())
+        self.assertContains(self.client.get(reverse('products_page')), 'Base unit')
+
+    def save(self, **payload):
+        return self.client.post(reverse('price_list_save'), json.dumps(payload), content_type='application/json')
+
+    def test_price_list_edits_adds_and_removes_prices(self):
+        p = Product.objects.create(name='Rice')
+        r = self.save(product=p.pk, unit=self.piece.pk, retail='5,000', wholesale='')     # first unit = base
+        self.assertEqual(r.json()['factor'], 1)
+        self.save(product=p.pk, unit=self.piece.pk, retail='5200', wholesale='4800')        # change + add wholesale
+        r = self.save(product=p.pk, unit=self.carton.pk, retail='120000', wholesale='', conversion_factor='25')
+        self.assertTrue(r.json()['ok'])
+        self.save(product=p.pk, unit=self.piece.pk, retail='5200', wholesale='')            # wholesale removed
+        self.assertEqual(self.prices(p), [('Carton', 25, 'RETAIL', 120000), ('Piece', 1, 'RETAIL', 5200)])
+
+    def test_price_list_refuses_bad_prices(self):
+        p = Product.objects.create(name='Rice')
+        self.save(product=p.pk, unit=self.piece.pk, retail='5000')
+        for payload in ({'unit': self.piece.pk, 'retail': ''},                       # retail required
+                        {'unit': self.piece.pk, 'retail': '50.5'},                   # whole numbers
+                        {'unit': self.piece.pk, 'retail': '-5'},
+                        {'unit': self.carton.pk, 'retail': '1000'},                  # new unit: how many?
+                        {'unit': self.carton.pk, 'retail': '1000', 'conversion_factor': '1'}):  # 2nd base unit
+            r = self.save(product=p.pk, **payload)
+            self.assertEqual(r.status_code, 400, payload)
+            self.assertFalse(r.json()['ok'])
+        self.assertEqual(self.prices(p), [('Piece', 1, 'RETAIL', 5000)])
+
+    def test_price_list_page_filters_and_export_imports_back(self):
+        from app.services.unit_price_import import import_unit_prices
+        rice = Product.objects.create(name='Rice', sku='RICE-1')
+        Product.objects.create(name='Beans', sku='BEAN-1')                               # no price
+        self.save(product=rice.pk, unit=self.piece.pk, retail='5000')
+        page = self.client.get(reverse('price_list'))
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.context['no_price_count'], 1)
+        self.assertEqual([e.product.name for e in self.client.get(reverse('price_list'), {'show': 'missing'}).context['entries']], ['Beans'])
+        self.assertEqual([e.product.name for e in self.client.get(reverse('price_list'), {'show': 'no_wholesale'}).context['entries']], ['Rice'])
+        self.assertEqual([e.product.name for e in self.client.get(reverse('price_list'), {'q': 'rice'}).context['entries']], ['Rice'])
+        csv_text = self.client.get(reverse('price_list_export')).content.decode()
+        self.assertIn('RICE-1,Rice,Piece,1,5000,Retail', csv_text)
+        result = import_unit_prices(csv_text.replace(',5000,', ',5500,').encode())          # edit in Excel, import back
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(self.prices(rice), [('Piece', 1, 'RETAIL', 5500)])
+
+    def test_import_from_the_price_list_comes_back_to_it(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        rice = Product.objects.create(name='Rice', sku='RICE-1')
+        upload = SimpleUploadedFile('p.csv', b'product_sku,unit,conversion_factor,price,price_level\nRICE-1,Piece,1,5000,Retail\n')
+        r = self.client.post(reverse('bulk_add_product_unit_prices'), {'csv_file': upload, 'next': 'price_list'})
+        self.assertRedirects(r, reverse('price_list'), fetch_redirect_response=False)
+        self.assertEqual(self.prices(rice), [('Piece', 1, 'RETAIL', 5000)])
+
+
+class StockLevelTests(TestCase):
+    """Stock shown in every unit of a product (app/services/stock_levels.py)."""
+
+    def setUp(self):
+        from app.models.products import Inventory, StoreLocation
+        self.user = User.objects.create_superuser('levels', 'l@example.com', 'pw')
+        self.client.force_login(self.user)
+        ml = UnitOfMeasure.objects.create(name='ml', abbreviation='ml')
+        bottle = UnitOfMeasure.objects.create(name='Bottle 500 ml', abbreviation='b500')
+        piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        dozen = UnitOfMeasure.objects.create(name='Dozen', abbreviation='dz')
+        carton = UnitOfMeasure.objects.create(name='Carton', abbreviation='ctn')
+        self.perfume = Product.objects.create(name='Oud', sku='OUD-1')
+        ProductUnitPrice.objects.create(product=self.perfume, unit=ml, conversion_factor=1, price=300)
+        ProductUnitPrice.objects.create(product=self.perfume, unit=bottle, conversion_factor=500, price=140000)
+        ProductUnitPrice.objects.create(product=self.perfume, unit=bottle, conversion_factor=500, price=130000,
+                                        price_level=ProductUnitPrice.WHOLESALE)
+        self.soap = Product.objects.create(name='Soap', sku='SOAP-1')
+        for unit, factor in ((piece, 1), (dozen, 12), (carton, 48)):
+            ProductUnitPrice.objects.create(product=self.soap, unit=unit, conversion_factor=factor, price=1000 * factor)
+        self.salt = Product.objects.create(name='Salt', sku='SALT-1')            # no stock anywhere
+        self.shop = StoreLocation.objects.create(name='Shop')
+        self.store = StoreLocation.objects.create(name='Store')
+        Inventory.objects.create(product=self.perfume, store=self.shop, quantity_in_stock=1250, reorder_level=500)
+        Inventory.objects.create(product=self.perfume, store=self.store, quantity_in_stock=1000, reorder_level=500)
+        Inventory.objects.create(product=self.soap, store=self.shop, quantity_in_stock=113, reorder_level=200)
+
+    def test_breakdown_into_whole_units_biggest_first(self):
+        from app.services.stock_levels import level, product_units
+        lvl = level(113, product_units(self.soap))
+        self.assertEqual(lvl.breakdown_text, '2 Carton + 1 Dozen + 5 Piece')
+        # Counted from each bigger unit down: whole units only, the rest in smaller units
+        self.assertEqual([(u.name, text) for u, text in lvl.per_unit],
+                         [('Carton', '2 Carton + 1 Dozen + 5 Piece'), ('Dozen', '9 Dozen + 5 Piece')])
+        self.assertEqual([text for _, text in lvl.other_units], ['9 Dozen + 5 Piece'])
+        self.assertEqual(level(1000, product_units(self.perfume)).breakdown_text, '2 Bottle 500 ml')
+        self.assertEqual(level(0, product_units(self.perfume)).breakdown_text, '0 ml')
+        self.assertEqual(level(7, []).breakdown_text, '7 base units')
+
+    def test_page_totals_stores_and_filters(self):
+        url = reverse('stock_levels')
+        r = self.client.get(url)
+        self.assertEqual(r.status_code, 200)
+        rows = {row.product.name: row for row in r.context['levels']}
+        self.assertEqual(rows['Oud'].total.quantity, 2250)
+        self.assertEqual(rows['Oud'].total.breakdown_text, '4 Bottle 500 ml + 250 ml')
+        self.assertEqual([(s.name, lvl.breakdown_text) for s, lvl, _ in rows['Oud'].stores],
+                         [('Shop', '2 Bottle 500 ml + 250 ml'), ('Store', '2 Bottle 500 ml')])
+        self.assertContains(r, '4 Bottle 500 ml + 250 ml')
+
+        names = lambda **q: [row.product.name for row in self.client.get(url, q).context['levels']]
+        self.assertEqual(names(store=self.store.pk, show='in_stock'), ['Oud'])
+        self.assertEqual(names(show='out'), ['Salt'])
+        self.assertEqual(names(show='low'), ['Salt', 'Soap'])
+        self.assertEqual(names(q='oud'), ['Oud'])
+        store_row = self.client.get(url, {'store': self.store.pk}).context['levels']
+        self.assertEqual({row.product.name: row.total.quantity for row in store_row}, {'Oud': 1000, 'Salt': 0, 'Soap': 0})
+
+    def test_export_csv_and_excel(self):
+        import csv as csv_module
+        import io
+        import openpyxl
+        r = self.client.get(reverse('stock_levels_export', args=['csv']), {'q': 'soap'})
+        rows = list(csv_module.reader(io.StringIO(r.content.decode())))
+        self.assertEqual(rows[0][:9], ['Product', 'SKU', 'Category', 'In stock', 'Base unit', 'In whole units',
+                                       'Also counted as', 'Reorder level', 'Status'])
+        self.assertEqual(rows[0][9:], ['Shop: in stock', 'Store: in stock', 'Shop: in whole units', 'Store: in whole units'])
+        self.assertEqual(rows[1], ['Soap', 'SOAP-1', '', '113', 'Piece', '2 Carton + 1 Dozen + 5 Piece',
+                                   '9 Dozen + 5 Piece', '200', 'Low', '113', '0', '2 Carton + 1 Dozen + 5 Piece', ''])
+        # One store: no per-store columns; every matching product, not just one page
+        r = self.client.get(reverse('stock_levels_export', args=['xlsx']), {'store': self.shop.pk})
+        ws = openpyxl.load_workbook(io.BytesIO(r.content)).active
+        self.assertEqual(ws['A1'].value, 'Stock levels: Shop')
+        self.assertEqual([c.value for c in ws[4]][-1], 'Status')
+        self.assertEqual([(row[0], row[3], row[5]) for row in ws.iter_rows(min_row=5, values_only=True)],
+                         [('Oud', 1250, '2 Bottle 500 ml + 250 ml'), ('Salt', 0, '0 base units'),
+                          ('Soap', 113, '2 Carton + 1 Dozen + 5 Piece')])
+        self.assertEqual(self.client.get(reverse('stock_levels_export', args=['pdf'])).status_code, 404)
+
+    def test_product_page_shows_the_breakdown(self):
+        r = self.client.get(reverse('product_details_page', args=[self.perfume.pk]))
+        self.assertEqual(r.context['stock_level'].breakdown_text, '4 Bottle 500 ml + 250 ml')
+        self.assertContains(r, '= 2 Bottle 500 ml + 250 ml')
+
+
+class NotificationTests(TestCase):
+    """The header bell and Notifications page (app/services/notifications.py)."""
+
+    def setUp(self):
+        from app.models.organization import Branch
+        self.branch_a = Branch.objects.create(name='Town', contact_person='A', contact='1')
+        self.branch_b = Branch.objects.create(name='Market', contact_person='B', contact='2')
+        self.shop = StoreLocation.objects.create(name='Shop', branch=self.branch_a)
+        self.store = StoreLocation.objects.create(name='Store', branch=self.branch_b)
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.soap = Product.objects.create(name='Soap', sku='SOAP-1')
+        ProductUnitPrice.objects.create(product=self.soap, unit=self.piece, conversion_factor=1, price=1000)
+        Inventory.objects.create(product=self.soap, store=self.shop, quantity_in_stock=0, reorder_level=10)
+        Inventory.objects.create(product=self.soap, store=self.store, quantity_in_stock=5, reorder_level=10)
+        self.admin = User.objects.create_superuser('boss', 'b@example.com', 'pw')
+
+    def user_with(self, name, *modules, branch=None):
+        from app.models.human_resource import Department, Employee, Role, RoleModule, UserProfile
+        role = Role.objects.create(name=f'role-{name}')
+        for m in modules:
+            RoleModule.objects.create(role=role, module_id=m, module_name=str(m))
+        user = User.objects.create_user(name, f'{name}@example.com', 'pw')
+        profile, _ = UserProfile.objects.get_or_create(user=user)
+        profile.roles.add(role)
+        if branch:
+            dept, _ = Department.objects.get_or_create(name='Shop floor')
+            employee = Employee.objects.create(user=user, gender='Male', contact='0', branch=branch,
+                                               department=dept, date_joined=timezone.localdate())
+            profile.employee = employee
+            profile.save()
+        return user
+
+    def keys(self, user):
+        from app.services.notifications import live_alerts
+        return {a.key: a for a in live_alerts(user)}
+
+    def test_cashiers_get_stock_alerts_for_their_branch_only(self):
+        cashier = self.user_with('cashier', 4, branch=self.branch_a)
+        alerts = self.keys(cashier)
+        self.assertEqual(list(alerts), [f'stock-{self.shop.pk}'])          # no transfer or price alerts
+        self.assertEqual(alerts[f'stock-{self.shop.pk}'].text, '1 product out of stock.')
+        self.assertEqual(alerts[f'stock-{self.shop.pk}'].url, f"{reverse('restock_request')}?store={self.shop.pk}")
+        # Admins see every store, and link to Stock Levels
+        admin = self.keys(self.admin)
+        self.assertEqual(admin[f'stock-{self.store.pk}'].text, '1 product running low.')
+        self.assertEqual(admin[f'stock-{self.store.pk}'].url, f"{reverse('restock_reorder')}?store={self.store.pk}")
+
+    def test_stock_staff_see_transfers_waiting(self):
+        from app.models.transactions import TransferRequest
+        storekeeper = self.user_with('keeper', 3, branch=self.branch_b)
+        TransferRequest.objects.create(requested_by=self.admin, from_store=self.store, to_store=self.shop)
+        alerts = self.keys(storekeeper)
+        self.assertEqual(alerts['requests-pending'].count, 1)
+        self.assertNotIn('requests-pending', self.keys(self.user_with('seller', 4, branch=self.branch_a)))
+
+    def test_requester_is_told_when_their_request_is_approved_or_rejected(self):
+        from app.models.notifications import Notification
+        from app.models.transactions import TransferRequest
+        from app.services import controls
+        seller = self.user_with('seller', 4, branch=self.branch_a)
+        tr = TransferRequest.objects.create(requested_by=seller, from_store=self.store, to_store=self.shop)
+        self.assertFalse(Notification.objects.exists())                    # creating it tells nobody
+        controls.set_current_user(self.admin)
+        try:
+            tr.status, tr.approved_by = 'approved', self.admin
+            tr.save()
+            tr.save()                                                      # no change: no second notice
+            other = TransferRequest.objects.create(requested_by=seller, from_store=self.store, to_store=self.shop)
+            other.status, other.approved_by = 'rejected', self.admin
+            other.note = 'Please\n\nRejection Reason: Not enough stock'
+            other.save()
+            mine = TransferRequest.objects.create(requested_by=self.admin, from_store=self.store, to_store=self.shop)
+            mine.status = 'approved'
+            mine.save()                                                    # own action: not told
+        finally:
+            controls.set_current_user(None)
+        notes = list(seller.notifications.order_by('id'))
+        self.assertEqual([n.title for n in notes], [f'Transfer request #{tr.pk} approved',
+                                                    f'Transfer request #{other.pk} rejected'])
+        self.assertIn('Reason: Not enough stock', notes[1].message)
+        self.assertFalse(self.admin.notifications.exists())
+
+    def test_transfer_moves_and_adjustments_are_reported_once(self):
+        from app.models.transactions import StockAdjustment, StockTransfer, TransferRequest
+        seller = self.user_with('seller', 4, branch=self.branch_a)
+        keeper = self.user_with('keeper', 3, branch=self.branch_b)
+        tr = TransferRequest.objects.create(requested_by=seller, from_store=self.store, to_store=self.shop)
+        st = StockTransfer.objects.create(transfer_request=tr, from_store=self.store, to_store=self.shop, created_by=keeper)
+        for status in ('in_transit', 'completed'):
+            st.status = status
+            st.save()
+        self.assertEqual([n.title for n in seller.notifications.order_by('id')],
+                         [f'Stock on its way: ST{st.pk:04d} (request #{tr.pk})', f'Stock received: ST{st.pk:04d} (request #{tr.pk})'])
+        self.assertEqual(keeper.notifications.count(), 2)
+        # A two-line adjustment applied: its maker is told once
+        rice = Product.objects.create(name='Rice')
+        ProductUnitPrice.objects.create(product=rice, unit=self.piece, conversion_factor=1, price=500)
+        lines = [StockAdjustment.objects.create(store=self.shop, reference='ADJ-9', created_by=keeper, product=p,
+                                                unit=self.piece, quantity_change=3, ui_quantity_change=3, ui_unit=self.piece)
+                 for p in (self.soap, rice)]
+        for adj in lines:
+            adj.status = 'applied'
+            adj.save(update_fields=['status'])
+        self.assertEqual(keeper.notifications.filter(kind='adjustment').count(), 1)
+
+    def test_bell_feed_open_and_mark_all_read(self):
+        from app.services.notifications import notify
+        seller = self.user_with('seller', 4, branch=self.branch_a)
+        notify([seller], 'transfer', 'k1', 'First', 'one', reverse('notifications'))
+        notify([seller], 'transfer', 'k1', 'First again')                 # same key: ignored
+        notify([seller], 'transfer', 'k2', 'Second', 'two', 'https://evil.example.com/')
+        self.client.force_login(seller)
+        data = self.client.get(reverse('notification_feed')).json()
+        self.assertEqual((data['unread'], data['count']), (2, 3))         # + 1 stock alert
+        self.assertEqual([e['title'] for e in data['events']], ['Second', 'First'])
+        r = self.client.get(data['events'][0]['url'])                     # outside link: not followed
+        self.assertRedirects(r, reverse('notifications'), fetch_redirect_response=False)
+        self.assertEqual(self.client.get(reverse('notification_feed')).json()['unread'], 1)
+        self.client.post(reverse('notifications_read_all'))
+        self.assertEqual(self.client.get(reverse('notification_feed')).json()['unread'], 0)
+        other = self.user_with('other', 4)
+        self.client.force_login(other)
+        self.assertEqual(self.client.get(data['events'][1]['url']).status_code, 404)   # someone else's
+
+    def test_page_lists_low_stock_and_bell_refresh_does_not_keep_session_alive(self):
+        seller = self.user_with('seller', 4, branch=self.branch_a)
+        self.client.force_login(seller)
+        r = self.client.get(reverse('notifications'))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([(inv.store.name, lvl.quantity, coming) for inv, lvl, coming in r.context['low_stock']],
+                         [('Shop', 0, 0)])
+        import time
+        idle_since = time.time() - 120          # idle for 2 minutes
+        session = self.client.session
+        session['last_activity'] = idle_since
+        session.save()
+        self.client.get(reverse('notification_feed'))
+        self.assertEqual(self.client.session.get('last_activity'), idle_since)
+        self.client.get(reverse('notifications'))                          # a real page view does count
+        self.assertGreater(self.client.session.get('last_activity'), idle_since)
+
+
+class SettingsPageTests(TestCase):
+    """Settings page sections, stock defaults, notification settings and the header gear."""
+
+    def setUp(self):
+        from app.models.organization import OrganizationSetting
+        self.admin = User.objects.create_superuser('settings', 's@example.com', 'pw')
+        self.client.force_login(self.admin)
+        self.config = OrganizationSetting.load
+
+    def save(self, section, **data):
+        return self.client.post(reverse('update_settings_page'), dict(section=section, **data))
+
+    def test_sections_save_only_their_own_fields(self):
+        page = self.client.get(reverse('settings_page'), {'tab': 'stock'})
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.context['active'], 'stock')
+        self.assertEqual([s['key'] for s in page.context['sections']],
+                         ['company', 'sales', 'tax', 'stock', 'notifications'])
+        r = self.save('tax', vat_registered='on', vat_rate='18', tin='1000123456')
+        self.assertRedirects(r, reverse('settings_page') + '?tab=tax', fetch_redirect_response=False)
+        self.save('sales', enable_blends='on')
+        config = self.config()
+        self.assertEqual((config.vat_registered, config.tin, config.enable_blends), (True, '1000123456', True))
+        # A bad value keeps the section open with its error, and saves nothing
+        r = self.save('tax', vat_registered='on', vat_rate='150')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.context['active'], 'tax')
+        self.assertTrue(next(s for s in r.context['sections'] if s['key'] == 'tax')['has_errors'])
+        self.assertEqual(self.config().vat_rate, 18)
+        self.assertTrue(self.config().enable_blends)                     # other sections untouched
+
+    def test_default_reorder_level_for_new_and_existing_stock(self):
+        shop = StoreLocation.objects.create(name='Shop')
+        old = Inventory.objects.create(product=Product.objects.create(name='Old'), store=shop)
+        self.assertEqual(old.reorder_level, 10)
+        self.save('stock', default_reorder_level='25', sales_history_days='30', reorder_cover_days='14')
+        new = Inventory.objects.create(product=Product.objects.create(name='New'), store=shop)
+        self.assertEqual(new.reorder_level, 25)
+        old.refresh_from_db()
+        self.assertEqual(old.reorder_level, 10)                         # only when asked
+        self.save('stock', default_reorder_level='40', sales_history_days='30', reorder_cover_days='14',
+                  apply_to_existing='on')
+        self.assertEqual(sorted(Inventory.objects.values_list('reorder_level', flat=True)), [40, 40])
+
+    def test_notification_settings_turn_alerts_and_updates_off(self):
+        from app.services.notifications import live_alerts, notify
+        shop = StoreLocation.objects.create(name='Shop')
+        Inventory.objects.create(product=Product.objects.create(name='Soap'), store=shop, quantity_in_stock=0)
+        keys = lambda: {a.key for a in live_alerts(self.admin)}
+        self.assertEqual(keys(), {f'stock-{shop.pk}', 'products-unpriced'})
+        r = self.save('notifications', alert_transfers='on', alert_expiry='on', alert_expiry_days='14',
+                      alert_overdue_days='30', escalate_after_days='3', notify_updates='')
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(keys(), set())
+        other = User.objects.create_user('other', 'o@example.com', 'pw')
+        notify([other], 'transfer', 'k', 'Hello')
+        self.assertFalse(other.notifications.exists())                  # updates switched off
+        r = self.save('notifications', alert_expiry='on', alert_expiry_days='0', alert_overdue_days='30',
+                      escalate_after_days='3')
+        self.assertEqual(r.status_code, 200)                            # expiry on needs its days
+        self.assertEqual(self.config().alert_expiry_days, 14)
+
+    def test_header_gear_opens_settings_for_those_allowed(self):
+        self.assertContains(self.client.get(reverse('notifications')), f'href="{reverse("settings_page")}" title="Settings"')
+        from app.models.human_resource import Role, RoleModule, UserProfile
+        role = Role.objects.create(name='Sales only')
+        RoleModule.objects.create(role=role, module_id=4, module_name='Sales')
+        seller = User.objects.create_user('seller', 'x@example.com', 'pw')
+        UserProfile.objects.get_or_create(user=seller)[0].roles.add(role)
+        self.client.force_login(seller)
+        self.assertNotContains(self.client.get(reverse('notifications')), 'title="Settings"')
+
+
+class RestockTests(TestCase):
+    """Low stock reminders with a call to action (app/services/restock.py)."""
+
+    def setUp(self):
+        from app.models.organization import Branch
+        self.town = Branch.objects.create(name='Town', contact_person='A', contact='1')
+        self.shop = StoreLocation.objects.create(name='Shop', branch=self.town)
+        self.warehouse = StoreLocation.objects.create(name='Warehouse', is_default=True)
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.carton = UnitOfMeasure.objects.create(name='Carton', abbreviation='ctn')
+        self.soap = Product.objects.create(name='Soap', sku='SOAP-1')
+        ProductUnitPrice.objects.create(product=self.soap, unit=self.piece, conversion_factor=1, price=1000)
+        ProductUnitPrice.objects.create(product=self.soap, unit=self.carton, conversion_factor=24, price=22000)
+        self.boss = User.objects.create_superuser('boss', 'b@example.com', 'pw')
+        self.inv = Inventory.objects.create(product=self.soap, store=self.shop, quantity_in_stock=330, reorder_level=50)
+        Inventory.objects.create(product=self.soap, store=self.warehouse, quantity_in_stock=500, reorder_level=50)
+        # 300 sold in the last 30 days: 10 a day, leaving 30 (low)
+        sale = Sales.objects.create(store=self.shop, recorded_by=self.boss, total_amount=300000, balance=0)
+        SalesItem.objects.create(order=sale, product=self.soap, unit=self.piece, quantity=300, sale_price=1000)
+        self.inv.refresh_from_db()
+        self.acme = Supplier.objects.create(name='Acme')
+
+    def user_with(self, name, *modules, role_name=None):
+        from app.models.human_resource import Department, Employee, Role, RoleModule, UserProfile
+        role = Role.objects.create(name=role_name or f'role-{name}')
+        for m in modules:
+            RoleModule.objects.create(role=role, module_id=m, module_name=str(m))
+        user = User.objects.create_user(name, f'{name}@example.com', 'pw')
+        profile, _ = UserProfile.objects.get_or_create(user=user)
+        profile.roles.add(role)
+        dept, _ = Department.objects.get_or_create(name='Floor')
+        profile.employee = Employee.objects.create(user=user, gender='Male', contact='0', branch=self.town,
+                                                   department=dept, date_joined=timezone.localdate())
+        profile.save()
+        return user
+
+    def test_suggestion_from_recent_sales_and_last_purchase(self):
+        from app.services.restock import lines_for, suggested_base
+        self.assertEqual(self.inv.quantity_in_stock, 30)
+        self.assertIsNotNone(self.inv.low_since)
+        line = lines_for(self.shop)[0]
+        self.assertEqual((line.per_day, line.days_left, line.suggested), (10, 3, 110))   # 14 days x 10 - 30
+        self.assertEqual((line.unit, line.quantity), (self.carton, 5))                    # biggest unit, rounded up
+        # A pending order counts as on order; its supplier, unit and cost are suggested
+        po = PurchaseOrder.objects.create(supplier=self.acme, store=self.shop, status='PENDING', recorded_by='boss')
+        PurchaseOrderItem.objects.create(order=po, product=self.soap, unit=self.carton, quantity=1, unit_cost=20000)
+        line = lines_for(self.shop)[0]
+        self.assertEqual((line.coming, line.suggested, line.quantity), (24, 86, 4))
+        self.assertEqual((line.supplier, line.unit_cost), (self.acme, 20000))
+        self.assertEqual(suggested_base(0, 10, 0, 0, 14), 20)                               # no sales: 2 x reorder level
+
+    def test_alerts_skip_stock_on_order_and_snoozed_stores(self):
+        from app.services.notifications import live_alerts
+        from app.services.restock import snooze
+        cashier = self.user_with('cashier', 4)
+        keys = lambda u: [a.key for a in live_alerts(u)]
+        self.assertEqual(keys(cashier), [f'stock-{self.shop.pk}'])
+        snooze(cashier, [self.shop], 1)
+        self.assertEqual(keys(cashier), [])
+        self.assertIn(f'stock-{self.shop.pk}', keys(self.boss))                            # only for the snoozer
+        tr = TransferRequest.objects.create(requested_by=cashier, from_store=self.warehouse, to_store=self.shop)
+        from app.models.transactions import TransferRequestItem
+        TransferRequestItem.objects.create(transfer_request=tr, product=self.soap, units=self.piece, quantity=100)
+        self.assertNotIn(f'stock-{self.shop.pk}', keys(self.boss))                         # on order now
+
+    def test_managers_reorder_into_draft_purchase_orders(self):
+        url = reverse('restock_reorder')
+        cashier = self.user_with('cashier', 3, 4)
+        self.client.force_login(cashier)
+        self.assertEqual(self.client.get(url).status_code, 403)                          # not a manager
+        manager = self.user_with('manager', 3, role_name='Manager')
+        self.client.force_login(manager)
+        page = self.client.get(url, {'store': self.shop.pk})
+        self.assertEqual([l.product for l in page.context['lines']], [self.soap])
+        key = self.inv.pk
+        r = self.client.post(url, {'store': self.shop.pk, f'pick-{key}': '1', f'qty-{key}': '5',
+                                   f'unit-{key}': self.carton.pk, f'cost-{key}': '21000'})
+        self.assertEqual(r.status_code, 200)                                              # no supplier chosen
+        self.assertFalse(PurchaseOrder.objects.exists())
+        r = self.client.post(url, {'store': self.shop.pk, f'pick-{key}': '1', f'qty-{key}': '5',
+                                   f'unit-{key}': self.carton.pk, f'cost-{key}': '21000', f'supplier-{key}': self.acme.pk})
+        po = PurchaseOrder.objects.get()
+        self.assertRedirects(r, reverse('purchase_order_detail', args=[po.pk]), fetch_redirect_response=False)
+        self.assertEqual((po.status, po.store, po.supplier), ('PENDING', self.shop, self.acme))
+        item = po.items.get()
+        self.assertEqual((item.unit, item.quantity, item.base_quantity, int(item.unit_cost)), (self.carton, 5, 120, 21000))
+        self.inv.refresh_from_db()
+        self.assertEqual(self.inv.quantity_in_stock, 30)                                  # a draft adds no stock
+
+    def test_cashiers_request_stock_from_another_store(self):
+        cashier = self.user_with('cashier', 4)
+        self.client.force_login(cashier)
+        url = reverse('restock_request')
+        page = self.client.get(url)
+        self.assertEqual((page.context['store'], page.context['default_source']), (self.shop, self.warehouse.pk))
+        key = self.inv.pk
+        self.client.post(url, {'store': self.shop.pk, 'from_store': self.warehouse.pk, f'pick-{key}': '1',
+                               f'qty-{key}': '110', f'unit-{key}': self.piece.pk})
+        tr = TransferRequest.objects.get()
+        self.assertEqual((tr.requested_by, tr.from_store, tr.to_store, tr.status), (cashier, self.warehouse, self.shop, 'pending'))
+        self.assertEqual([(i.product, i.quantity, i.base_quantity) for i in tr.items.all()], [(self.soap, 110, 110)])
+
+    def test_managers_told_once_when_low_stock_is_left_unordered(self):
+        from datetime import timedelta
+        from app.services.restock import escalate
+        manager = self.user_with('manager', 3, role_name='Manager')
+        cashier = self.user_with('cashier', 4)
+        self.assertEqual(escalate(), 0)                                                  # low for under 3 days
+        Inventory.objects.filter(pk=self.inv.pk).update(low_since=timezone.now() - timedelta(days=4))
+        self.assertEqual(escalate(), 1)
+        note = manager.notifications.get()
+        self.assertEqual(note.kind, 'stock')
+        self.assertIn('Soap', note.message)
+        self.assertFalse(cashier.notifications.exists())
+        self.assertEqual(escalate(), 0)                                                  # once per low spell
+        # Restocked above the level: the spell ends
+        self.inv.refresh_from_db()
+        self.inv.quantity_in_stock = 200
+        self.inv.save()
+        self.inv.refresh_from_db()
+        self.assertEqual((self.inv.low_since, self.inv.escalated_at), (None, None))
+
+    def test_daily_banner_shows_once_and_can_be_snoozed(self):
+        cashier = self.user_with('cashier', 4)
+        self.client.force_login(cashier)
+        first = self.client.get(reverse('notifications'))
+        self.assertContains(first, 'Restock reminder')
+        self.assertNotContains(self.client.get(reverse('notifications')), 'Restock reminder')
+        r = self.client.post(reverse('restock_snooze'), {'days': '1', 'next': reverse('notifications')})
+        self.assertRedirects(r, reverse('notifications'), fetch_redirect_response=False)
+        from app.models.notifications import StockAlertSnooze
+        self.assertEqual(StockAlertSnooze.objects.get(user=cashier).store, self.shop)
+
+
+class SalesApprovalTests(TestCase):
+    """Sales person records, cashier takes payment and approves, then dispatch (app/services/sale_flow.py)."""
+
+    def setUp(self):
+        from app.models.finance import PaymentMethod
+        from app.models.organization import OrganizationSetting
+        config = OrganizationSetting.load()
+        config.sales_approval = True
+        config.save()
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.p = Product.objects.create(name='Sugar')
+        ProductUnitPrice.objects.create(product=self.p, unit=self.piece, conversion_factor=1, price=1000)
+        self.shop = StoreLocation.objects.create(name='Shop')
+        Inventory.objects.create(product=self.p, store=self.shop, quantity_in_stock=100)
+        InventoryBatch.objects.create(product=self.p, store=self.shop, quantity=100, remaining_quantity=100, unit_cost=500)
+        self.cash = PaymentMethod.objects.create(name='Cash')
+        self.seller = self.user_with('seller', 4)
+        self.cashier = self.user_with('cashier', 4, 17)
+        self.dispatcher = self.user_with('dispatcher', 3, 18)
+
+    def user_with(self, name, *modules):
+        from app.models.human_resource import Role, RoleModule, UserProfile
+        role = Role.objects.create(name=f'role-{name}')
+        for m in modules:
+            RoleModule.objects.create(role=role, module_id=m, module_name=str(m))
+        user = User.objects.create_user(name, f'{name}@example.com', 'pw', first_name=name.title())
+        profile, _ = UserProfile.objects.get_or_create(user=user)
+        profile.roles.add(role)
+        return user
+
+    def stock(self):
+        return Inventory.objects.get(product=self.p, store=self.shop).quantity_in_stock
+
+    def record(self, qty=10, customer=None):
+        data = {'store': self.shop.pk, 'amount_paid': qty * 1000, 'balance': 0, 'amount_received': qty * 1000, 'change': 0,
+                'total_amount': qty * 1000, 'payment_method': self.cash.pk,
+                'items-TOTAL_FORMS': 1, 'items-INITIAL_FORMS': 0, 'items-MIN_NUM_FORMS': 0, 'items-MAX_NUM_FORMS': 1000,
+                'items-0-product': self.p.pk, 'items-0-unit': self.piece.pk, 'items-0-quantity': qty,
+                'items-0-sale_price': 1000}
+        if customer:
+            data['customer'] = customer.pk
+        self.client.force_login(self.seller)
+        r = self.client.post(reverse('record_sale'), data)
+        sale = Sales.objects.latest('pk')
+        self.assertRedirects(r, reverse('sales_detail', args=[sale.pk]), fetch_redirect_response=False)
+        return sale
+
+    def pay(self, sale, paid, received=None, **extra):
+        self.client.force_login(self.cashier)
+        return self.client.post(reverse('sales_take_payment', args=[sale.pk]),
+                                {'payment_method': self.cash.pk, 'amount_paid': paid,
+                                 'amount_received': paid if received is None else received, **extra})
+
+    def test_recorded_unpaid_then_paid_at_the_cashier_then_dispatched(self):
+        from app.models.finance import CashFlow
+        from app.services.notifications import live_alerts
+        self.client.force_login(self.seller)
+        self.assertContains(self.client.get(reverse('record_sale')), 'Save and send to cashier')
+        sale = self.record(10)
+        self.assertEqual((sale.stage, sale.amount_paid, sale.balance, sale.payment_method), ('awaiting_payment', 0, 10000, None))
+        self.assertEqual(self.stock(), 90)                                                # held from recording
+        self.assertNotEqual(self.client.get(reverse('sales_take_payment', args=[sale.pk])).status_code, 200)
+        self.assertIn('sales-awaiting', [a.key for a in live_alerts(self.cashier)])
+        self.assertNotIn('sales-awaiting', [a.key for a in live_alerts(self.seller)])
+
+        r = self.pay(sale, 4000)                                                          # walk-in: in full only
+        self.assertEqual(r.status_code, 200)
+        sale.refresh_from_db()
+        self.assertEqual(sale.stage, 'awaiting_payment')
+        r = self.pay(sale, 10000, received=20000)
+        self.assertRedirects(r, reverse('sales_cashier'), fetch_redirect_response=False)
+        sale.refresh_from_db()
+        self.assertEqual((sale.stage, sale.amount_paid, sale.change, sale.status, sale.approved_by),
+                         ('ready', 10000, 10000, 'FULFILLED', self.cashier))
+        self.assertEqual(sum(c.amount for c in CashFlow.objects.filter(reference=sale.receipt_no)), 10000)
+        self.assertEqual(self.seller.notifications.get().title, f'Sale #{sale.receipt_no} paid: ready to dispatch')
+        self.assertIn('sales-ready', [a.key for a in live_alerts(self.dispatcher)])
+        self.assertNotIn('sales-ready', [a.key for a in live_alerts(self.seller)])        # no Dispatch permission
+
+        self.client.force_login(self.seller)
+        self.assertNotEqual(self.client.post(reverse('sales_mark_dispatched', args=[sale.pk])).status_code, 302)
+        sale.refresh_from_db()
+        self.assertEqual(sale.stage, 'ready')
+        self.client.force_login(self.dispatcher)
+        self.client.post(reverse('sales_mark_dispatched', args=[sale.pk]))
+        sale.refresh_from_db()
+        self.assertEqual((sale.stage, sale.dispatched_by), ('dispatched', self.dispatcher))
+        self.assertEqual(self.stock(), 90)
+
+    def test_dispatch_needs_payment_first_and_rejection_returns_stock(self):
+        sale = self.record(10)
+        self.client.force_login(self.dispatcher)
+        self.client.post(reverse('sales_mark_dispatched', args=[sale.pk]))
+        sale.refresh_from_db()
+        self.assertEqual(sale.stage, 'awaiting_payment')
+        self.pay(sale, 0, action='reject', reason='Customer left')
+        sale.refresh_from_db()
+        self.assertTrue(sale.is_cancelled)
+        self.assertIn('Customer left', sale.cancellation_reason)
+        self.assertEqual(self.stock(), 100)
+
+    def test_named_customer_can_leave_a_balance_within_the_credit_limit(self):
+        from app.models.customers import Customer, Payment
+        customer = Customer.objects.create(name='Jane', credit_limit=6000)
+        sale = self.record(10, customer=customer)                                         # not refused at recording
+        r = self.pay(sale, 3000)                                                          # 7,000 owing: over the limit
+        self.assertContains(r, 'over their credit limit')
+        r = self.pay(sale, 5000)
+        sale.refresh_from_db()
+        customer.refresh_from_db()
+        self.assertEqual((sale.stage, sale.amount_paid, sale.balance), ('ready', 5000, 5000))
+        self.assertEqual(customer.balance, 5000)
+        self.assertEqual(Payment.objects.get(reference=sale.receipt_no).amount, 5000)
+
+    def test_switched_off_sales_are_paid_and_handed_over_at_the_counter(self):
+        from app.models.organization import OrganizationSetting
+        config = OrganizationSetting.load()
+        config.sales_approval = False
+        config.save()
+        self.client.force_login(self.seller)
+        self.client.post(reverse('record_sale'), {
+            'store': self.shop.pk, 'amount_paid': 2000, 'balance': 0, 'amount_received': 2000, 'change': 0, 'total_amount': 2000,
+            'payment_method': self.cash.pk, 'items-TOTAL_FORMS': 1, 'items-INITIAL_FORMS': 0,
+            'items-MIN_NUM_FORMS': 0, 'items-MAX_NUM_FORMS': 1000, 'items-0-product': self.p.pk,
+            'items-0-unit': self.piece.pk, 'items-0-quantity': 2, 'items-0-sale_price': 1000})
+        sale = Sales.objects.get()
+        self.assertEqual((sale.stage, sale.amount_paid, sale.status), ('', 2000, 'FULFILLED'))
+
+    def test_to_dispatch_menu_item_with_the_dispatch_permission(self):
+        from app.models.organization import OrganizationSetting
+        storekeeper = self.user_with('storekeeper', 3, 18)
+        menu = lambda: {i['label']: i for i in self.client.get(reverse('index_page')).context['app_menu']}
+        sale = self.record(2)
+        self.pay(sale, 2000)
+        self.client.force_login(storekeeper)
+        sales_menu = {c['label']: c for c in menu()['Sales']['children']}
+        self.assertEqual(list(sales_menu), ['To Dispatch'])                               # no Sales access otherwise
+        self.assertEqual((sales_menu['To Dispatch']['url_name'], sales_menu['To Dispatch']['badge']), ('sales_dispatch', 1))
+        self.client.force_login(self.seller)                                              # no Dispatch permission
+        self.assertNotIn('To Dispatch', [c['label'] for c in menu()['Sales']['children']])
+        self.client.force_login(storekeeper)
+        config = OrganizationSetting.load()
+        config.sales_approval = False
+        config.save()
+        self.assertNotIn('Sales', menu())
+
+    def test_sales_list_shows_sales_staff_their_own_sales(self):
+        from app.models.human_resource import Role, RoleModule
+        mine = self.record(1)
+        other = self.user_with('other', 4)
+        theirs = Sales.objects.create(store=self.shop, recorded_by=other, total_amount=1000, balance=1000)
+        gone = Sales.objects.create(store=self.shop, recorded_by=self.seller, total_amount=1000, balance=1000)
+        gone.cancel_sale(self.seller, 'mistake')
+        self.client.force_login(self.seller)
+        listed = lambda **q: [s.pk for s in self.client.get(reverse('sales_list'), q).context['sales']]
+        self.assertEqual(listed(), [mine.pk])
+        self.assertEqual(listed(show_cancelled='true'), [gone.pk])                        # was always empty
+        manager = self.user_with('manager', 4)
+        manager.profile.roles.add(Role.objects.create(name='Manager'))
+        self.client.force_login(manager)
+        self.assertEqual(set(listed()), {mine.pk, theirs.pk})
+
+
+class UserManagementAccessTests(TestCase):
+    """User and role management: admins and managers only, whatever the role's modules say."""
+
+    def user_with(self, name, modules, role_name=None, superuser_role=False):
+        from app.models.human_resource import Role, RoleModule, UserProfile
+        role = Role.objects.create(name=role_name or f'role-{name}', is_superuser=superuser_role)
+        for m in modules:
+            RoleModule.objects.get_or_create(role=role, module_id=m, defaults={'module_name': str(m)})
+        user = User.objects.create_user(name, f'{name}@example.com', 'pw')
+        profile, _ = UserProfile.objects.get_or_create(user=user)
+        profile.roles.add(role)
+        return user
+
+    def can_open(self, user):
+        self.client.force_login(user)
+        pages = [self.client.get(reverse(n)).status_code for n in ('users_list_page', 'roles_list_page')]
+        menu = [i['label'] for i in self.client.get(reverse('index_page')).context['app_menu']]
+        return pages, 'User Management' in menu
+
+    def test_only_admins_and_managers(self):
+        clerk = self.user_with('clerk', [1, 4, 7, 15])                  # ticked, but not a manager
+        self.assertEqual(self.can_open(clerk), ([403, 403], False))
+        manager = self.user_with('manager', [1, 2, 3], role_name='Manager')  # not ticked, but a manager
+        self.assertEqual(self.can_open(manager), ([200, 200], True))
+        admin = self.user_with('admin', [1], role_name='Admin', superuser_role=True)
+        self.assertEqual(self.can_open(admin), ([200, 200], True))
+
+    def test_managers_cannot_make_admins_or_touch_admin_accounts(self):
+        from app.models.human_resource import Role
+        manager = self.user_with('manager', [1], role_name='Manager')
+        admin = self.user_with('admin', [1], role_name='Admin', superuser_role=True)
+        clerk = self.user_with('clerk', [1, 4])
+        admin_role, sales_role = Role.objects.get(name='Admin'), Role.objects.get(name='role-clerk')
+        self.client.force_login(manager)
+
+        # The Admin role: not given, edited, deleted, nor offered
+        r = self.client.post(reverse('role_assign_to_user_page', args=[admin_role.pk, manager.pk]))
+        self.assertEqual(r.status_code, 403)
+        self.client.post(reverse('role_bulk_assign_page', args=[admin_role.pk]), {'user_ids': [manager.pk]})
+        self.assertFalse(manager.profile.roles.filter(is_superuser=True).exists())
+        self.assertEqual(self.client.get(reverse('role_edit_page', args=[admin_role.pk])).status_code, 403)
+        self.assertEqual(self.client.get(reverse('role_delete_page', args=[admin_role.pk])).status_code, 403)
+        form = self.client.get(reverse('user_assign_role_page', args=[clerk.pk])).context['form']
+        self.assertNotIn(admin_role, form.fields['roles'].queryset)
+        self.client.post(reverse('user_assign_role_page', args=[manager.pk]), {'roles': [admin_role.pk]})
+        manager.refresh_from_db()
+        self.assertFalse(manager.is_superuser or manager.profile.roles.filter(is_superuser=True).exists())
+
+        # No new or edited role becomes an admin role
+        self.client.post(reverse('role_create_page'), {'name': 'Sneaky', 'is_active': 'on', 'is_superuser': 'on'})
+        self.assertFalse(Role.objects.get(name='Sneaky').is_superuser)
+        self.client.post(reverse('role_edit_page', args=[sales_role.pk]),
+                         {'name': sales_role.name, 'is_active': 'on', 'is_superuser': 'on'})
+        sales_role.refresh_from_db()
+        self.assertFalse(sales_role.is_superuser)
+
+        # Admin accounts are left alone
+        for name in ('user_edit_page', 'user_delete_page', 'user_assign_role_page'):
+            self.assertEqual(self.client.get(reverse(name, args=[admin.pk])).status_code, 403, name)
+        self.client.post(reverse('user_delete_page', args=[admin.pk]), {'action': 'deactivate'})
+        admin.refresh_from_db()
+        self.assertTrue(admin.is_active)
+
+        # Ordinary users and roles: managers still manage them
+        self.assertEqual(self.client.get(reverse('user_edit_page', args=[clerk.pk])).status_code, 200)
+        self.client.post(reverse('role_assign_to_user_page', args=[sales_role.pk, manager.pk]))
+        self.assertTrue(manager.profile.roles.filter(pk=sales_role.pk).exists())
+
+        # Admins can do all of it
+        self.client.force_login(admin)
+        self.client.post(reverse('role_assign_to_user_page', args=[admin_role.pk, clerk.pk]))
+        self.assertTrue(clerk.profile.roles.filter(pk=admin_role.pk).exists())

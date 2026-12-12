@@ -6,6 +6,7 @@ from app.models.human_resource import UserProfile
 from app.utils.module_mapping import (
     user_has_module_access,
     get_module_id_for_url,
+    user_has_url_access,
 )
 
 
@@ -31,6 +32,8 @@ def organization_setting(request):
         'branches': Branch.objects.all(),
         'currencies': Currency.objects.all(),
         'user_roles': user_roles,
+        # The header gear opens Settings, for those whose role includes it
+        'can_open_settings': user.is_authenticated and user_has_url_access(user, 'settings_page'),
     }
 
 def is_superuser(user):
@@ -79,6 +82,7 @@ def app_menu(request):
                 {'label': 'Category', 'url_name': 'add_category_page'},
                 {'label': 'Units', 'url_name': 'unit_of_measure_page'},
                 {'label': 'Products', 'url_name': 'products_page'},
+                {'label': 'Price List', 'url_name': 'price_list'},
                 {'label': 'Compatibility', 'url_name': 'compatibility_list'},
             ],
         },
@@ -87,6 +91,7 @@ def app_menu(request):
             'icon': 'ti ti-layout-grid fs-16 me-2',
             'children': [
                 {'label': 'Manage Stock', 'url_name': 'purchase_order_list'},
+                {'label': 'Stock Levels', 'url_name': 'stock_levels'},
                 {'label': 'Request Stock', 'url_name': 'transfer_request_list'},
                 {'label': 'Manage Requisitions', 'url_name': 'transfer_request_for_approval'},
                 {'label': 'Stock Transfer', 'url_name': 'stock_transfer_list'},
@@ -100,8 +105,13 @@ def app_menu(request):
             'children': [
                 {'label': 'Record Sale', 'url_name': 'record_sale'},
                 {'label': 'Sales List', 'url_name': 'sales_list'},
+                {'label': 'Cashier', 'url_name': 'sales_cashier', 'feature': 'sales_approval'},
+                # Dispatch permission (stores staff may have it without Sales)
+                {'label': 'To Dispatch', 'url_name': 'sales_dispatch', 'feature': 'sales_approval',
+                 'badge': 'ready_to_dispatch'},
                 {'label': 'Sales Return', 'url_name': 'sales_return_list'},
                 {'label': 'House Blends', 'url_name': 'blend_recipe_list', 'feature': 'enable_blends'},
+                {'label': 'Pour into Display', 'url_name': 'display_pours', 'feature': 'enable_blends'},
                 {'label': 'Quotation', 'url_name': 'under_maintenance_page'},
                 {
                     'label': 'Customer',
@@ -175,6 +185,7 @@ def app_menu(request):
                 # {'label': 'Report details', 'url_name': 'reports_details'},
                 {'label': 'Sales Report', 'url_name': 'sales_details'},
                 {'label': 'Blend Usage', 'url_name': 'blend_usage_report', 'feature': 'enable_blends'},
+                {'label': 'Blend Sales', 'url_name': 'blend_sales_report', 'feature': 'enable_blends'},
                 {'label': 'Purchase Report', 'url_name': 'purchase_details'},
                 {'label': 'Inventory Report', 'url_name': 'inventory_details'},
                 {'label': 'Transfer Report', 'url_name': 'transfer_details'},
@@ -256,6 +267,16 @@ def app_menu(request):
 
     filtered = filter_menu(raw_menu)
 
+    # Counts shown next to menu items
+    def add_badges(items):
+        for item in items:
+            if item.get('badge') == 'ready_to_dispatch':
+                from app.services import sale_flow
+                from app.services.notifications import user_stores
+                item['badge'] = sale_flow.ready(user_stores(user)).count() if user.is_authenticated else 0
+            add_badges(item.get('children') or [])
+    add_badges(filtered)
+
     return {
         'app_menu': filtered,
     }
@@ -301,3 +322,39 @@ def stock_transfer_forms(request):
 
 
 
+
+
+def restock_banner(request):
+    """
+    The low stock reminder banner at the top of the page: at most once a day
+    per sign-in, only if the person has store restocking to do (not snoozed,
+    not already on order). Worked out lazily, when base.html shows it, so
+    pages and fragments that don't show it don't use up the day's reminder.
+    """
+    if not getattr(request, 'user', None) or not request.user.is_authenticated or request.method != 'GET' \
+            or request.headers.get('x-requested-with') == 'XMLHttpRequest':
+        return {}
+    result = {}
+
+    def banner():
+        if 'value' in result:
+            return result['value']
+        import time
+        from django.utils import timezone
+        from app.services import notifications
+        result['value'] = None
+        session = request.session
+        today = timezone.localdate().isoformat()
+        # Shown today already, or checked in the last half hour with nothing to say
+        if session.get('restock_banner_day') == today or time.time() - session.get('restock_banner_checked', 0) < 1800:
+            return None
+        session['restock_banner_checked'] = time.time()
+        if not notifications.settings().alert_low_stock:
+            return None
+        alerts = notifications.stock_alerts(request.user, notifications.user_stores(request.user))
+        if alerts:
+            session['restock_banner_day'] = today
+            result['value'] = {'alerts': alerts, 'out': sum(1 for a in alerts if a.level == 'danger')}
+        return result['value']
+
+    return {'restock_banner': banner}

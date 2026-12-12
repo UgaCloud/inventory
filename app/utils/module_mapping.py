@@ -39,6 +39,9 @@ MENU_MODULE_MAP = {
     'bulk_add_categories': 2,
     'bulk_add_products': 2,
     'bulk_add_product_unit_prices': 2,
+    'price_list': 2,
+    'price_list_save': 2,
+    'price_list_export': 2,
     'delete_category': 2,
     'delete_product': 2,
     'edit_branch_page': 2,
@@ -65,6 +68,9 @@ MENU_MODULE_MAP = {
     'stock_transfer_detail': 3,
     'stock_transfer_update': 3,
     'stock_adjustment_list': 3,
+    'stock_levels': 3,
+    'restock_reorder': 3,
+    'stock_levels_export': 3,
     'create_stock_adjustment': 3,
     'edit_stock_adjustment': 3,
     'apply_stock_adjustment': 3,
@@ -92,6 +98,11 @@ MENU_MODULE_MAP = {
     'sales_update_view': 4,
     'sales_delete_view': 4,
     'cancel_sale': 4,
+    # Cashier approval and handing the items over
+    'sales_cashier': 17,
+    'sales_take_payment': 17,
+    'sales_dispatch': 18,
+    'sales_mark_dispatched': 18,
     'sales_return_list': 4,
     'sales_return_create': 4,
     'sales_return_delete': 4,
@@ -99,6 +110,8 @@ MENU_MODULE_MAP = {
     'blend_recipe_add': 4,
     'blend_recipe_edit': 4,
     'blend_recipe_delete': 4,
+    'display_pours': 4,
+    'display_pour_undo': 4,
     
     # Staff/HR - Module 5
     'employee_page': 5,
@@ -133,6 +146,7 @@ MENU_MODULE_MAP = {
     'reports_details': 8,
     'sales_details': 8,
     'blend_usage_report': 8,
+    'blend_sales_report': 8,
     'purchase_details': 8,
     'inventory_details': 8,
     'transfer_details': 8,
@@ -263,6 +277,11 @@ def get_module_name(module_id):
     """Get module name by ID"""
     return get_module_name_by_id(module_id)
 
+# User Management (7) and Role Management (15): admins and managers only,
+# whatever modules a role has ticked
+ADMIN_AND_MANAGER_MODULES = {7, 15}
+
+
 def user_has_module_access(user, module_id):
     """Check if user has access to a specific module (RBAC 2.0: uses effective_modules)"""
     if not user.is_authenticated:
@@ -271,6 +290,10 @@ def user_has_module_access(user, module_id):
     # Superusers have access to everything
     if user.is_superuser:
         return True
+
+    if module_id in ADMIN_AND_MANAGER_MODULES:
+        from app.services.restock import is_manager
+        return is_manager(user)
     
     try:
         profile = user.profile

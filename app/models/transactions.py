@@ -219,12 +219,26 @@ class Sales(models.Model):
     cancellation_reason = models.TextField(blank=True, null=True)
     # VAT rate (%) in force when the sale was made; null = no VAT
     vat_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, editable=False)
+
+    # Cashier approval (Settings > Sales, app/services/sale_flow.py). Blank:
+    # paid and handed over at the counter, as without the approval step.
+    AWAITING_PAYMENT, READY, DISPATCHED = 'awaiting_payment', 'ready', 'dispatched'
+    STAGE_CHOICES = [('', 'Completed at the counter'), (AWAITING_PAYMENT, 'Awaiting payment'),
+                     (READY, 'Paid, ready to dispatch'), (DISPATCHED, 'Dispatched')]
+    stage = models.CharField(max_length=20, choices=STAGE_CHOICES, blank=True, default='', editable=False)
+    approved_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='approved_sales', editable=False)
+    approved_at = models.DateTimeField(null=True, blank=True, editable=False)
+    dispatched_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True,
+                                      related_name='dispatched_sales', editable=False)
+    dispatched_at = models.DateTimeField(null=True, blank=True, editable=False)
     
     class Meta:
         ordering = ['-updated_at', 'created_at']
         indexes = [
             models.Index(fields=['is_cancelled', 'status']),
             models.Index(fields=['receipt_no']),
+            models.Index(fields=['stage', 'store']),
         ]
 
     def resolve_status(self):
@@ -390,6 +404,10 @@ class SalesItem(models.Model):
     # VAT included in this line's amount (0 when the sale has no VAT rate or
     # the product is exempt); kept as it was when the line was saved
     vat_amount = models.BigIntegerField(default=0, editable=False)
+    # A quick blend (app/services/blends.py): what it took from the store's
+    # display (app/services/display.py) and the cost of that, fixed when sold
+    display_quantity = models.PositiveIntegerField(default=0, editable=False)
+    display_cost = models.BigIntegerField(null=True, blank=True, editable=False)
 
     class Meta:
         # (order, product, unit) used to be unique; a sale can now hold the
