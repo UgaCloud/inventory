@@ -4871,3 +4871,31 @@ class UserManagementAccessTests(TestCase):
         self.client.force_login(admin)
         self.client.post(reverse('role_assign_to_user_page', args=[admin_role.pk, clerk.pk]))
         self.assertTrue(clerk.profile.roles.filter(pk=admin_role.pk).exists())
+
+
+class LogoutTests(TestCase):
+    """Logout really signs out, and pages seen while signed in can't come back from the browser cache."""
+
+    def setUp(self):
+        from django.contrib.auth.models import User
+        self.user = User.objects.create_superuser('boss', 'boss@example.com', 'x')
+        self.client.force_login(self.user)
+
+    def test_header_logout_signs_out_and_goes_to_plain_login(self):
+        page = self.client.get(reverse('index_page'))
+        self.assertContains(page, f'href="{reverse("logout")}"')
+        self.assertNotContains(page, f'class="dropdown-item logout pb-0" href="{reverse("login")}"')
+        self.assertIn('no-store', page['Cache-Control'])
+
+        r = self.client.get(reverse('logout'))
+        self.assertRedirects(r, reverse('login'), fetch_redirect_response=False)       # no ?next=
+        self.assertNotIn('_auth_user_id', self.client.session)
+        # Going back to the page asks the server, which sends to the login page
+        back = self.client.get(reverse('index_page'))
+        self.assertEqual(back.status_code, 302)
+        self.assertIn(reverse('login'), back['Location'])
+
+    def test_inactivity_logout_keeps_the_message(self):
+        r = self.client.get(reverse('logout'), {'timeout': 1})
+        self.assertRedirects(r, reverse('login') + '?timeout=1', fetch_redirect_response=False)
+        self.assertNotIn('_auth_user_id', self.client.session)
