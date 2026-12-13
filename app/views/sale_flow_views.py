@@ -19,7 +19,7 @@ from django.views.decorators.http import require_POST
 
 from app.models.finance import PaymentMethod
 from app.models.transactions import Sales
-from app.services import sale_flow
+from app.services import receipts, sale_flow
 from app.services.notifications import user_stores
 from app.views.sales_views import _override_offer, credit_refusal
 
@@ -125,7 +125,8 @@ def take_payment_view(request, pk):
             # credit_refusal may have queued an "allowed over the limit" note
             for m in messages.get_messages(request):
                 done = f'{m} {done}'
-            return JsonResponse({'ok': True, 'message': done})
+            return JsonResponse({'ok': True, 'message': done,
+                                 'print_url': receipts.auto_url(sale) if sale.stage == Sales.READY else None})
         # Notes from credit_refusal belong in the panel, not the next page
         warnings = [str(m) for m in messages.get_messages(request)]
         context = _payment_context(request, sale, credit_refused)
@@ -134,6 +135,8 @@ def take_payment_view(request, pk):
 
     if done:
         messages.success(request, done)
+        if sale.stage == Sales.READY:
+            receipts.print_next_page(request, sale)
         return redirect('sales_cashier')
     for e in errors:
         messages.error(request, e)

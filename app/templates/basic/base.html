@@ -669,6 +669,12 @@
           {% endfor %} {% endif %}
           <!-- /Messages -->
 
+          {% with print_link=pending_receipt %}{% if print_link %}
+          <!-- Prints the receipt of the sale just saved or paid (app/services/receipts.py) -->
+          <iframe src="{{ print_link }}" title="Receipt" aria-hidden="true" tabindex="-1"
+                  style="position:absolute;width:0;height:0;border:0;left:-9999px;"></iframe>
+          {% endif %}{% endwith %}
+
           <!-- Low stock reminder: once a day (app.context_processors.restock_banner) -->
           {% with banner=restock_banner %}{% if banner %}
           <div class="alert alert-warning d-flex flex-wrap align-items-center justify-content-between gap-2 alert-dismissible fade show" role="alert" id="restock-banner">

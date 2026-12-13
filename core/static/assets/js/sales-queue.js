@@ -68,6 +68,17 @@
         return `Something went wrong (error ${status}). Refresh the page and try again.`;
     }
 
+    // The receipt prints from a hidden frame (it calls print() once loaded)
+    function printQuietly(url) {
+        document.getElementById('receipt-frame')?.remove();
+        const frame = document.createElement('iframe');
+        frame.id = 'receipt-frame';
+        frame.title = 'Receipt';
+        frame.style.cssText = 'position:absolute;width:0;height:0;border:0;left:-9999px;';
+        frame.src = url;
+        document.body.appendChild(frame);
+    }
+
     function removeCard(id) {
         const col = queue?.querySelector(`[data-sale-id="${id}"]`);
         if (!col) return;
@@ -111,6 +122,7 @@
             if (data.ok) {
                 if (inPanel) getPanel().hide();
                 say(data.message, 'success');
+                if (data.print_url) printQuietly(data.print_url);
                 removeCard(url.match(/\/(\d+)\//)[1]);
             } else if (data.html) {
                 panelBody.innerHTML = data.html;
