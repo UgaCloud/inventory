@@ -4696,6 +4696,49 @@ class SalesApprovalTests(TestCase):
         self.client.force_login(manager)
         self.assertEqual(set(listed()), {mine.pk, theirs.pk})
 
+    def test_queues_as_cards_with_side_panel_and_in_place_actions(self):
+        import time
+        from datetime import timedelta
+        xhr = {'HTTP_X_REQUESTED_WITH': 'XMLHttpRequest'}
+        sale = self.record(10)
+        Sales.objects.filter(pk=sale.pk).update(created_at=timezone.now() - timedelta(minutes=20))
+        self.client.force_login(self.cashier)
+
+        # The queue's cards, and just the cards when refreshing
+        page = self.client.get(reverse('sales_cashier'))
+        card = page.context['waiting'][0]
+        self.assertEqual((card.pk, card.item_count, card.wait_level, card.wait_text), (sale.pk, 1, 'late', '20 min'))
+        part = self.client.get(reverse('sales_cashier'), {'part': 'queue'}, HTTP_X_BACKGROUND_REFRESH='1')
+        self.assertTemplateUsed(part, 'sales/_cashier_queue.html')
+        self.assertNotContains(part, '<html')
+
+        # The side panel, a refusal shown in it, then the payment
+        url = reverse('sales_take_payment', args=[sale.pk])
+        panel = self.client.get(url, **xhr).json()
+        self.assertFalse(panel['ok'])
+        self.assertIn('data-panel-form', panel['html'])
+        r = self.client.post(url, {'payment_method': self.cash.pk, 'amount_paid': 4000, 'amount_received': 4000}, **xhr).json()
+        self.assertIn('must pay the full', r['html'])
+        r = self.client.post(url, {'payment_method': self.cash.pk, 'amount_paid': 10000, 'amount_received': 20000}, **xhr).json()
+        self.assertTrue(r['ok'])
+        self.assertIn('Give change: 10,000', r['message'])
+
+        # Dispatch in place
+        self.client.force_login(self.dispatcher)
+        self.assertEqual([s.pk for s in self.client.get(reverse('sales_dispatch'), {'part': 'queue'}).context['ready']],
+                         [sale.pk])
+        r = self.client.post(reverse('sales_mark_dispatched', args=[sale.pk]), **xhr).json()
+        self.assertTrue(r['ok'])
+        r = self.client.post(reverse('sales_mark_dispatched', args=[sale.pk]), **xhr).json()
+        self.assertFalse(r['ok'])                                                         # already dispatched
+
+        # Background refreshes don't keep an idle session alive
+        session = self.client.session
+        session['last_activity'] = time.time() - 120
+        session.save()
+        self.client.get(reverse('sales_dispatch'), {'part': 'queue'}, HTTP_X_BACKGROUND_REFRESH='1')
+        self.assertLess(self.client.session['last_activity'], time.time() - 100)
+
 
 class UserManagementAccessTests(TestCase):
     """User and role management: admins and managers only, whatever the role's modules say."""
