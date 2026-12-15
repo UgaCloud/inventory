@@ -43,10 +43,12 @@ class SessionTimeoutMiddleware:
                 # Redirect to login page with timeout message
                 return redirect(f"{reverse('login')}?timeout=1")
             
-            # Update last activity time. The header bell refreshes itself every
-            # minute: that is not the person being active, so it must not keep
-            # an idle session alive.
-            if request.path != reverse('notification_feed'):
+            # Update last activity time. The header bell and the sales queues
+            # refresh themselves: that is not the person being active, so it
+            # must not keep an idle session alive.
+            background = (request.path == reverse('notification_feed')
+                          or request.headers.get('X-Background-Refresh') == '1')
+            if not background:
                 request.session['last_activity'] = current_time
             
             # Add timeout warning if within the configured warning threshold
@@ -163,3 +165,24 @@ class FinanceControlsMiddleware:
             return JsonResponse({'success': False, 'error': text, 'message': text}, status=400)
         messages.error(request, text)
         return redirect(request.META.get('HTTP_REFERER') or '/')
+
+
+class NoCacheWhenSignedInMiddleware:
+    """
+    Pages shown to a signed-in user are not kept in the browser's cache, so
+    after logging out the Back button can't bring them back up: the browser
+    asks the server again and is sent to the login page.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        user = getattr(request, 'user', None)
+        if (user is not None and user.is_authenticated
+                and response.get('Content-Type', '').startswith('text/html')
+                and not response.has_header('Cache-Control')):
+            from django.utils.cache import add_never_cache_headers
+            add_never_cache_headers(response)                       # no-cache, no-store, must-revalidate, private
+        return response

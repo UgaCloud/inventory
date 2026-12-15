@@ -4404,7 +4404,11 @@ class SettingsPageTests(TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertEqual(page.context['active'], 'stock')
         self.assertEqual([s['key'] for s in page.context['sections']],
-                         ['company', 'sales', 'tax', 'stock', 'notifications'])
+                         ['company', 'sales', 'receipts', 'tax', 'stock', 'notifications'])
+        self.save('receipts', receipt_paper='58mm', receipt_footer='No refunds after 7 days.', order_slips='on')
+        config = self.config()
+        self.assertEqual((config.receipt_paper, config.receipt_footer, config.order_slips, config.receipt_auto_print),
+                         ('58mm', 'No refunds after 7 days.', True, False))
         r = self.save('tax', vat_registered='on', vat_rate='18', tin='1000123456')
         self.assertRedirects(r, reverse('settings_page') + '?tab=tax', fetch_redirect_response=False)
         self.save('sales', enable_blends='on')
@@ -4756,6 +4760,104 @@ class SalesApprovalTests(TestCase):
         self.client.force_login(manager)
         self.assertEqual(set(listed()), {mine.pk, theirs.pk})
 
+    def test_queues_as_cards_with_side_panel_and_in_place_actions(self):
+        import time
+        from datetime import timedelta
+        xhr = {'HTTP_X_REQUESTED_WITH': 'XMLHttpRequest'}
+        sale = self.record(10)
+        Sales.objects.filter(pk=sale.pk).update(created_at=timezone.now() - timedelta(minutes=20))
+        self.client.force_login(self.cashier)
+
+        # The queue's cards, and just the cards when refreshing
+        page = self.client.get(reverse('sales_cashier'))
+        card = page.context['waiting'][0]
+        self.assertEqual((card.pk, card.item_count, card.wait_level, card.wait_text), (sale.pk, 1, 'late', '20 min'))
+        part = self.client.get(reverse('sales_cashier'), {'part': 'queue'}, HTTP_X_BACKGROUND_REFRESH='1')
+        self.assertTemplateUsed(part, 'sales/_cashier_queue.html')
+        self.assertNotContains(part, '<html')
+
+        # The side panel, a refusal shown in it, then the payment
+        url = reverse('sales_take_payment', args=[sale.pk])
+        panel = self.client.get(url, **xhr).json()
+        self.assertFalse(panel['ok'])
+        self.assertIn('data-panel-form', panel['html'])
+        r = self.client.post(url, {'payment_method': self.cash.pk, 'amount_paid': 4000, 'amount_received': 4000}, **xhr).json()
+        self.assertIn('must pay the full', r['html'])
+        r = self.client.post(url, {'payment_method': self.cash.pk, 'amount_paid': 10000, 'amount_received': 20000}, **xhr).json()
+        self.assertTrue(r['ok'])
+        self.assertIn('Give change: 10,000', r['message'])
+
+        # Dispatch in place
+        self.client.force_login(self.dispatcher)
+        self.assertEqual([s.pk for s in self.client.get(reverse('sales_dispatch'), {'part': 'queue'}).context['ready']],
+                         [sale.pk])
+        r = self.client.post(reverse('sales_mark_dispatched', args=[sale.pk]), **xhr).json()
+        self.assertTrue(r['ok'])
+        r = self.client.post(reverse('sales_mark_dispatched', args=[sale.pk]), **xhr).json()
+        self.assertFalse(r['ok'])                                                         # already dispatched
+
+        # Background refreshes don't keep an idle session alive
+        session = self.client.session
+        session['last_activity'] = time.time() - 120
+        session.save()
+        self.client.get(reverse('sales_dispatch'), {'part': 'queue'}, HTTP_X_BACKGROUND_REFRESH='1')
+        self.assertLess(self.client.session['last_activity'], time.time() - 100)
+
+    def test_order_slip_then_receipt_then_copies(self):
+        from app.models.receipts import SalePrint
+        xhr = {'HTTP_X_REQUESTED_WITH': 'XMLHttpRequest'}
+        sale = self.record(10)
+        receipt = reverse('sale_receipt', args=[sale.pk])
+
+        # Saving prints the order slip on the next page, once
+        page = self.client.get(reverse('sales_detail', args=[sale.pk]))
+        self.assertContains(page, f'src="{receipt}?kind=slip&amp;auto=1"')
+        self.assertNotContains(self.client.get(reverse('sales_detail', args=[sale.pk])), 'title="Receipt"')
+        slip = self.client.get(receipt)                                                   # unpaid: a slip whatever asked
+        self.assertTrue(slip.context['is_slip'])
+        self.assertContains(slip, 'Not a receipt: pay at the cashier')
+        self.assertContains(slip, '<svg class="barcode"')
+
+        # Paying prints the receipt from the cashier's queue
+        self.client.force_login(self.cashier)
+        r = self.client.post(reverse('sales_take_payment', args=[sale.pk]),
+                             {'payment_method': self.cash.pk, 'amount_paid': 10000, 'amount_received': 20000}, **xhr).json()
+        self.assertEqual(r['print_url'], f'{receipt}?auto=1')
+        first = self.client.get(receipt)
+        self.assertFalse(first.context['is_slip'])
+        self.assertEqual(first.context['copy_number'], 0)
+        self.assertContains(first, 'Change')
+        self.assertNotContains(first, 'COPY')
+        again = self.client.get(receipt, {'paper': 'a4'})
+        self.assertContains(again, 'COPY &middot; printed 2 times')
+        self.assertContains(again, 'class="items"')
+        self.assertEqual(list(sale.prints.values_list('kind', flat=True)), ['slip', 'receipt', 'receipt'])
+
+        # Dispatchers may print (to check), others without Sales/Cashier/Dispatch may not
+        self.client.force_login(self.dispatcher)
+        self.assertEqual(self.client.get(receipt).status_code, 200)
+        self.client.force_login(self.user_with('clerk', 2))
+        self.assertEqual(self.client.get(receipt).status_code, 403)
+
+    def test_printing_settings(self):
+        from app.models.organization import OrganizationSetting
+        config = OrganizationSetting.load()
+        config.order_slips = False
+        config.save()
+        sale = self.record(1)
+        self.assertNotContains(self.client.get(reverse('sales_detail', args=[sale.pk])), 'title="Receipt"')
+        self.assertEqual(self.client.get(reverse('sale_receipt', args=[sale.pk])).status_code, 404)
+        config.sales_approval, config.receipt_auto_print = False, False
+        config.save()
+        self.client.post(reverse('record_sale'), {
+            'store': self.shop.pk, 'amount_paid': 1000, 'balance': 0, 'amount_received': 1000, 'change': 0,
+            'total_amount': 1000, 'payment_method': self.cash.pk, 'items-TOTAL_FORMS': 1, 'items-INITIAL_FORMS': 0,
+            'items-MIN_NUM_FORMS': 0, 'items-MAX_NUM_FORMS': 1000, 'items-0-product': self.p.pk,
+            'items-0-unit': self.piece.pk, 'items-0-quantity': 1, 'items-0-sale_price': 1000})
+        self.assertNotContains(self.client.get(reverse('sales_list')), 'title="Receipt"')      # auto print off
+        paid = Sales.objects.latest('pk')
+        page = self.client.get(reverse('sales_detail', args=[paid.pk]))
+        self.assertContains(page, 'Print receipt')
 
 class UserManagementAccessTests(TestCase):
     """User and role management: admins and managers only, whatever the role's modules say."""
@@ -4829,3 +4931,84 @@ class UserManagementAccessTests(TestCase):
         self.client.force_login(admin)
         self.client.post(reverse('role_assign_to_user_page', args=[admin_role.pk, clerk.pk]))
         self.assertTrue(clerk.profile.roles.filter(pk=admin_role.pk).exists())
+
+
+class LogoutTests(TestCase):
+    """Logout really signs out, and pages seen while signed in can't come back from the browser cache."""
+
+    def setUp(self):
+        from django.contrib.auth.models import User
+        self.user = User.objects.create_superuser('boss', 'boss@example.com', 'x')
+        self.client.force_login(self.user)
+
+    def test_header_logout_signs_out_and_goes_to_plain_login(self):
+        page = self.client.get(reverse('index_page'))
+        self.assertContains(page, f'href="{reverse("logout")}"')
+        self.assertNotContains(page, f'class="dropdown-item logout pb-0" href="{reverse("login")}"')
+        self.assertIn('no-store', page['Cache-Control'])
+
+        r = self.client.get(reverse('logout'))
+        self.assertRedirects(r, reverse('login'), fetch_redirect_response=False)       # no ?next=
+        self.assertNotIn('_auth_user_id', self.client.session)
+        # Going back to the page asks the server, which sends to the login page
+        back = self.client.get(reverse('index_page'))
+        self.assertEqual(back.status_code, 302)
+        self.assertIn(reverse('login'), back['Location'])
+
+    def test_inactivity_logout_keeps_the_message(self):
+        r = self.client.get(reverse('logout'), {'timeout': 1})
+        self.assertRedirects(r, reverse('login') + '?timeout=1', fetch_redirect_response=False)
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+
+class ProductExportTests(TestCase):
+    """Products page export (Excel/CSV): admins only, with the page's filters."""
+
+    def setUp(self):
+        from app.models.products import Category
+        self.admin = User.objects.create_superuser('boss', 'boss@example.com', 'x')
+        piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        box = UnitOfMeasure.objects.create(name='Box', abbreviation='bx')
+        oils = Category.objects.create(name='Oils')
+        self.oil = Product.objects.create(name='Engine Oil', brand='Shell', category=oils)
+        ProductUnitPrice.objects.create(product=self.oil, unit=piece, conversion_factor=1, price=25000)
+        ProductUnitPrice.objects.create(product=self.oil, unit=box, conversion_factor=12, price=280000)
+        ProductUnitPrice.objects.create(product=self.oil, unit=piece, conversion_factor=1, price=23000,
+                                        price_level=ProductUnitPrice.WHOLESALE)
+        store = StoreLocation.objects.create(name='Shop')
+        Inventory.objects.create(product=self.oil, store=store, quantity_in_stock=40)
+        Product.objects.create(name='Brake Pads', brand='Bosch', is_active=False)
+
+    def test_admin_exports_csv_and_excel_with_filters(self):
+        import csv as csv_mod, io, openpyxl
+        self.client.force_login(self.admin)
+        page = self.client.get(reverse('products_page'))
+        self.assertContains(page, reverse('products_export', args=['xlsx']))
+
+        r = self.client.get(reverse('products_export', args=['csv']))
+        self.assertEqual(r['Content-Type'], 'text/csv')
+        rows = list(csv_mod.reader(io.StringIO(r.content.decode())))
+        self.assertEqual(rows[0][:3], ['Product', 'SKU', 'Barcode'])
+        self.assertEqual([row[0] for row in rows[1:]], ['Brake Pads', 'Engine Oil'])
+        oil = dict(zip(rows[0], rows[2]))
+        self.assertEqual((oil['Category'], oil['Base unit'], oil['Base retail price'], oil['Available stock']),
+                         ('Oils', 'Piece', '25000', '40'))
+        self.assertEqual(oil['Retail prices'], 'Piece: 25,000; Box (x12): 280,000')
+        self.assertEqual(oil['Wholesale prices'], 'Piece: 23,000')
+
+        r = self.client.get(reverse('products_export', args=['xlsx']), {'status': 'active', 'search': 'oil'})
+        ws = openpyxl.load_workbook(io.BytesIO(r.content)).active
+        self.assertEqual([c.value for c in ws[5]][:2], ['Engine Oil', self.oil.sku])
+        self.assertEqual(ws.max_row, 5)                                    # only the filtered product
+
+    def test_only_admins(self):
+        from app.models.human_resource import Role, RoleModule, UserProfile
+        clerk = User.objects.create_user('clerk', 'clerk@example.com', 'x')
+        role = Role.objects.create(name='Stores')
+        RoleModule.objects.create(role=role, module_id=2, module_name='2')
+        UserProfile.objects.get_or_create(user=clerk)[0].roles.add(role)
+        self.client.force_login(clerk)
+        page = self.client.get(reverse('products_page'))
+        self.assertEqual(page.status_code, 200)
+        self.assertNotContains(page, reverse('products_export', args=['xlsx']))
+        self.assertEqual(self.client.get(reverse('products_export', args=['csv'])).status_code, 403)

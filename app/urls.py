@@ -35,6 +35,7 @@ from app.views import stock_level_views
 from app.views import notification_views
 from app.views import restock_views
 from app.views import sale_flow_views
+from app.views import receipt_views
 from app.views import stock_adjustments
 from .views.roles_views import *
 from .views.user_views import *
@@ -66,6 +67,7 @@ urlpatterns = [
 
     # Product
     path('products/', manage_product_view, name ='products_page'),
+    path('products/export/<str:format>/', products_export_view, name='products_export'),
     path('add_product/', add_product_view, name = 'add_products_page'),
     path('edit_product/<int:product_id>', edit_product_view, name = 'edit_product_page'),
     path('delete_product/<int:product_id>/', delete_product_view, name = 'delete_product'),
@@ -292,6 +294,7 @@ urlpatterns = [
     path('products/unit-prices/bulk-add/', bulk_add_product_unit_prices_view, name='bulk_add_product_unit_prices'),
     path('products/prices/', price_list_views.price_list_view, name='price_list'),
     path('stock-levels/', stock_level_views.stock_levels_view, name='stock_levels'),
+    path('sales/<int:pk>/receipt/', receipt_views.sale_receipt_view, name='sale_receipt'),
     path('sales/cashier/', sale_flow_views.cashier_view, name='sales_cashier'),
     path('sales/<int:pk>/take-payment/', sale_flow_views.take_payment_view, name='sales_take_payment'),
     path('sales/dispatch/', sale_flow_views.dispatch_list_view, name='sales_dispatch'),
