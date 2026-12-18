@@ -59,6 +59,9 @@ class Payment(models.Model):
                               related_name='customer_payments')
     reference = models.CharField(max_length=100, blank=True, null=True)
     note = models.TextField(blank=True, null=True)
+    # Received on a device while offline (app/services/offline.py)
+    offline_id = models.UUIDField(null=True, blank=True, unique=True, editable=False)
+    offline_recorded_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     class Meta:
         ordering = ['-payment_date']

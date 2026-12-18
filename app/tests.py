@@ -5035,3 +5035,205 @@ class ProductExportTests(TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertNotContains(page, reverse('products_export', args=['xlsx']))
         self.assertEqual(self.client.get(reverse('products_export', args=['csv'])).status_code, 403)
+
+
+from datetime import timedelta  # noqa: E402
+from django.db.models import Sum  # noqa: E402
+
+
+class OfflineSellingTests(TestCase):
+    """Selling while the internet is down (app/services/offline.py)."""
+
+    def setUp(self):
+        from app.models.finance import PaymentMethod
+        from app.models.human_resource import Role, RoleModule, UserProfile
+        self.piece = UnitOfMeasure.objects.create(name='Piece', abbreviation='pc')
+        self.box = UnitOfMeasure.objects.create(name='Box', abbreviation='bx')
+        self.p = Product.objects.create(name='Sugar')
+        ProductUnitPrice.objects.create(product=self.p, unit=self.piece, conversion_factor=1, price=1000)
+        ProductUnitPrice.objects.create(product=self.p, unit=self.box, conversion_factor=10, price=9000)
+        ProductUnitPrice.objects.create(product=self.p, unit=self.box, conversion_factor=10, price=8000,
+                                        price_level='WHOLESALE')
+        self.shop = StoreLocation.objects.create(name='Main', is_default=True)
+        Inventory.objects.create(product=self.p, store=self.shop, quantity_in_stock=30)
+        InventoryBatch.objects.create(product=self.p, store=self.shop, quantity=30, remaining_quantity=30, unit_cost=500)
+        self.cash = PaymentMethod.objects.create(name='Cash')
+
+        def user_with(name, *modules, manager=False):
+            role = Role.objects.create(name=f'role-{name}')
+            for m in modules:
+                RoleModule.objects.create(role=role, module_id=m, module_name=str(m))
+            user = User.objects.create_user(name, f'{name}@example.com', 'pw', first_name=name.title())
+            profile, _ = UserProfile.objects.get_or_create(user=user)
+            profile.roles.add(role)
+            if manager:
+                profile.roles.add(Role.objects.get_or_create(name='Manager')[0])
+            return user
+        self.user_with = user_with
+        self.seller = user_with('seller', 4, 13)
+        self.client.force_login(self.seller)
+        self.code = self.client.post(reverse('offline_device'), '{}', content_type='application/json').json()['code']
+
+    def sale(self, n=1, lines=None, **extra):
+        import uuid
+        data = {'id': str(uuid.uuid4()), 'user_id': self.seller.pk, 'device': self.code, 'store': self.shop.pk,
+                'receipt_no': f'MAI2026-{self.code}-{n:04d}', 'recorded_at': timezone.now().isoformat(),
+                'lines': lines if lines is not None else [{'product': self.p.pk, 'unit': self.piece.pk, 'quantity': 2, 'price': 1000}],
+                'amount_paid': 2000, 'amount_received': 5000, 'payment_method': self.cash.pk}
+        data.update(extra)
+        return data
+
+    def send(self, data, kind='sale'):
+        import json
+        url = reverse('offline_send_sale' if kind == 'sale' else 'offline_send_payment')
+        return self.client.post(url, json.dumps(data), content_type='application/json')
+
+    def stock(self):
+        return Inventory.objects.get(product=self.p, store=self.shop).quantity_in_stock
+
+    def test_data_page_and_device_codes(self):
+        data = self.client.get(reverse('offline_data')).json()
+        self.assertEqual(data['stores'], [{'id': self.shop.pk, 'name': 'Main', 'prefix': f'MAI{timezone.localdate().year}'}])
+        product = data['products'][0]
+        self.assertEqual(product['stock'], {str(self.shop.pk): 30})
+        self.assertEqual({u['name']: u['prices'] for u in product['units']},
+                         {'Piece': {'RETAIL': 1000}, 'Box': {'RETAIL': 9000, 'WHOLESALE': 8000}})
+        self.assertTrue(data['can_sell'])
+        # The same device keeps its code and learns the numbers it used
+        self.assertEqual(self.send(self.sale(7)).status_code, 200)
+        again = self.client.post(reverse('offline_device'), f'{{"code": "{self.code}"}}',
+                                 content_type='application/json').json()
+        self.assertEqual((again['code'], again['last_numbers']), (self.code, {'MAI2026': 7}))
+        other = self.client.post(reverse('offline_device'), '{}', content_type='application/json').json()
+        self.assertNotEqual(other['code'], self.code)
+        # No access without Sales or Customer Management
+        self.client.force_login(self.user_with('clerk', 2))
+        self.assertEqual(self.client.get(reverse('offline_data')).status_code, 403)
+
+    def test_page_and_service_worker_are_public_shells(self):
+        self.client.logout()
+        page = self.client.get(reverse('offline_page'))
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('csrftoken', page.cookies)
+        self.assertNotContains(page, 'Sugar')
+        sw = self.client.get(reverse('service_worker'))
+        self.assertEqual((sw.status_code, sw['Content-Type'], sw['Service-Worker-Allowed']),
+                         (200, 'application/javascript', '/'))
+        self.assertContains(sw, '"/offline/"')
+        self.assertContains(sw, 'offline-app.js')
+        self.assertEqual(self.client.get(reverse('offline_data')).status_code, 302)
+
+    def test_offline_sale_is_recorded_once_with_its_money_and_stock(self):
+        from app.models.finance import CashFlow
+        data = self.sale(1, recorded_at=(timezone.now() - timedelta(minutes=30)).isoformat())
+        r = self.send(data).json()
+        self.assertTrue(r['ok'] and r['created'])
+        self.assertEqual(r['issues'], [])
+        sale = Sales.objects.get(offline_id=data['id'])
+        self.assertEqual((sale.receipt_no, sale.total_amount, sale.amount_paid, sale.change, sale.status, sale.stage),
+                         (data['receipt_no'], 2000, 2000, 3000, 'FULFILLED', ''))
+        self.assertEqual(sale.offline_device.code, self.code)
+        self.assertEqual(self.stock(), 28)
+        self.assertEqual(sum(c.amount for c in CashFlow.objects.filter(reference=sale.receipt_no)), 2000)
+        # Sent again (dropped reply): nothing new
+        again = self.send(data).json()
+        self.assertEqual((again['ok'], again['created'], again['id']), (True, False, sale.pk))
+        self.assertEqual((Sales.objects.count(), self.stock()), (1, 28))
+        self.assertContains(self.client.get(reverse('sales_detail', args=[sale.pk])), 'Recorded offline')
+        # The normal counter keeps its own numbering
+        self.assertEqual(Sales(store=self.shop)._next_receipt_no(), f'MAI{timezone.localdate().year}-0001')
+
+    def test_cashier_step_offline_sale_is_paid_at_the_counter(self):
+        from app.models.organization import OrganizationSetting
+        config = OrganizationSetting.load()
+        config.sales_approval = True
+        config.save()
+        self.send(self.sale(1))
+        self.assertEqual(Sales.objects.get().stage, '')
+
+    def test_short_stock_is_added_then_flagged_for_managers(self):
+        from app.models.offline import OfflineIssue
+        from app.models.transactions import StockAdjustment
+        manager = self.user_with('boss', 4, manager=True)
+        r = self.send(self.sale(1, lines=[{'product': self.p.pk, 'unit': self.box.pk, 'quantity': 4, 'price': 9000}],
+                                amount_paid=36000, amount_received=36000)).json()
+        self.assertTrue(r['ok'])
+        self.assertEqual(len(r['issues']), 1)
+        self.assertEqual(self.stock(), 0)
+        adjustment = StockAdjustment.objects.get()
+        self.assertEqual((adjustment.quantity_change, adjustment.status), (10, 'applied'))
+        self.assertEqual(InventoryBatch.objects.filter(product=self.p).aggregate(t=Sum('remaining_quantity'))['t'], 0)
+        issue = OfflineIssue.objects.get()
+        self.assertEqual(issue.kind, 'stock_short')
+        self.assertIn('Sugar (10 base units)', issue.message)
+        self.assertTrue(manager.notifications.filter(title__contains='needs a check').exists())
+        # Managers see it and mark it checked
+        self.client.force_login(manager)
+        self.assertContains(self.client.get(reverse('offline_issues')), 'Sold more than the stock records showed')
+        self.client.post(reverse('offline_issues'), {'issue': issue.pk})
+        issue.refresh_from_db()
+        self.assertEqual(issue.resolved_by, manager)
+        self.client.force_login(self.seller)
+        self.assertEqual(self.client.get(reverse('offline_issues')).status_code, 403)
+
+    def test_credit_price_and_late_day_are_flagged_not_refused(self):
+        from app.models.customers import Customer
+        from app.models.offline import OfflineIssue
+        jane = Customer.objects.create(name='Jane', credit_limit=1000)
+        r = self.send(self.sale(1, customer=jane.pk, amount_paid=0, amount_received=0, payment_method=None,
+                                lines=[{'product': self.p.pk, 'unit': self.piece.pk, 'quantity': 2, 'price': 900}],
+                                recorded_at=(timezone.now() - timedelta(days=1)).isoformat())).json()
+        self.assertTrue(r['ok'])
+        self.assertEqual(set(OfflineIssue.objects.values_list('kind', flat=True)), {'credit_limit', 'price', 'late'})
+        jane.refresh_from_db()
+        self.assertEqual(jane.balance, 1800)
+
+    def test_refused_records_keep_nothing(self):
+        bad = [
+            (self.sale(1, payment_method=None), 'Choose how the customer paid'),
+            (self.sale(2, amount_paid=500), 'walk-in customer must pay in full'),
+            (self.sale(3, receipt_no='MAI2026-T99-0003'), 'does not belong to this device'),
+            (self.sale(4, lines=[]), 'at least one item'),
+            (self.sale(5, id='nope'), 'offline id'),
+        ]
+        for data, why in bad:
+            r = self.send(data)
+            self.assertEqual(r.status_code, 409, why)
+            self.assertIn(why, r.json()['message'])
+        self.assertEqual((Sales.objects.count(), self.stock()), (0, 30))
+
+    def test_only_the_seller_or_a_manager_sends(self):
+        data = self.sale(1)
+        self.client.force_login(self.user_with('other', 4))
+        self.assertEqual(self.send(data).status_code, 409)
+        self.client.force_login(self.user_with('boss', 4, manager=True))
+        self.assertTrue(self.send(data).json()['ok'])
+        self.assertEqual(Sales.objects.get().recorded_by, self.seller)
+
+    def test_offline_customer_payment(self):
+        import uuid
+        from app.models.customers import Customer, Payment
+        jane = Customer.objects.create(name='Jane')
+        self.send(self.sale(1, customer=jane.pk, amount_paid=0, amount_received=0, payment_method=None))
+        data = {'id': str(uuid.uuid4()), 'user_id': self.seller.pk, 'customer': jane.pk, 'amount': 1500,
+                'payment_method': self.cash.pk, 'store': self.shop.pk, 'recorded_at': timezone.now().isoformat()}
+        r = self.send(data, 'payment').json()
+        self.assertTrue(r['ok'] and r['created'])
+        self.assertFalse(self.send(data, 'payment').json()['created'])
+        payment = Payment.objects.get(offline_id=data['id'])
+        self.assertIn('received offline', payment.note)
+        jane.refresh_from_db()
+        sale = Sales.objects.get()
+        self.assertEqual((jane.balance, sale.amount_paid, sale.balance), (500, 1500, 500))
+        # Needs Customer Management
+        self.client.force_login(self.user_with('sales-only', 4))
+        data['id'], data['user_id'] = str(uuid.uuid4()), User.objects.get(username='sales-only').pk
+        self.assertEqual(self.send(data, 'payment').status_code, 403)
+
+    def test_menu_and_sync_script_on_signed_in_pages(self):
+        page = self.client.get(reverse('index_page'))
+        self.assertContains(page, 'offline-sync.js')
+        self.assertContains(page, 'data-offline="1"')
+        sales = {c['label'] for c in {i['label']: i for i in page.context['app_menu']}['Sales']['children']}
+        self.assertIn('Sell Offline', sales)
+        self.assertNotIn('Offline Sales to Check', sales)

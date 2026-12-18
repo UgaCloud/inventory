@@ -751,6 +751,14 @@
     <script src="{% static 'assets/js/searchable-selects.js' %}"></script>
     <!-- The header bell: notifications refreshed every minute -->
     <script src="{% static 'assets/js/notifications.js' %}"></script>
+
+    <!-- Selling offline: keep this browser ready, send what was recorded offline (app/services/offline.py) -->
+    {% if user.is_authenticated %}
+    <script src="{% static 'assets/js/offline-db.js' %}"></script>
+    <script src="{% static 'assets/js/offline-sync.js' %}" data-user-id="{{ user.pk }}"
+            data-manager="{% if offline_flags.manager %}1{% endif %}" data-offline="{% if offline_flags.use %}1{% endif %}"
+            data-sell="{% if offline_flags.sell %}1{% endif %}"></script>
+    {% endif %}
    
     <!-- Custom Select JS - FIXED PATH -->
     <!-- <script src="{% static 'assets/plugins/select2/js/custom-select.js' %}"></script> -->

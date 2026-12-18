@@ -34,7 +34,17 @@ def organization_setting(request):
         'user_roles': user_roles,
         # The header gear opens Settings, for those whose role includes it
         'can_open_settings': user.is_authenticated and user_has_url_access(user, 'settings_page'),
+        # Selling offline (app/services/offline.py, offline-sync.js)
+        'offline_flags': offline_flags(user),
     }
+
+def offline_flags(user):
+    if not user.is_authenticated:
+        return {}
+    from app.services import offline
+    from app.services.restock import is_manager
+    sell = offline.can_sell(user)
+    return {'sell': sell, 'use': sell or offline.can_take_customer_payments(user), 'manager': is_manager(user)}
 
 def is_superuser(user):
     return user.is_authenticated and user.is_superuser
@@ -106,6 +116,8 @@ def app_menu(request):
                 {'label': 'Record Sale', 'url_name': 'record_sale'},
                 {'label': 'Sales List', 'url_name': 'sales_list'},
                 {'label': 'Sales Board', 'url_name': 'sales_board', 'feature': 'sales_approval'},
+                {'label': 'Sell Offline', 'url_name': 'offline_page', 'auth_required': True, 'any_module': [4, 13]},
+                {'label': 'Offline Sales to Check', 'url_name': 'offline_issues', 'managers_only': True},
                 {'label': 'Cashier', 'url_name': 'sales_cashier', 'feature': 'sales_approval'},
                 # Dispatch permission (stores staff may have it without Sales)
                 {'label': 'To Dispatch', 'url_name': 'sales_dispatch', 'feature': 'sales_approval',
@@ -228,6 +240,12 @@ def app_menu(request):
 
         if item.get('auth_required', True) and not user.is_authenticated:
             return False
+
+        if item.get('any_module'):
+            return any(user_has_module_access(user, m) for m in item['any_module'])
+        if item.get('managers_only'):
+            from app.services.restock import is_manager
+            return is_manager(user)
 
         # Same rule as the page itself (closing the day is for admins only)
         if item.get('admin_only'):

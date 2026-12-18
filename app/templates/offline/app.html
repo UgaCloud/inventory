@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Sell offline</title>
+<link rel="icon" href="{{ static_files.favicon_png }}">
+<link rel="stylesheet" href="{{ static_files.bootstrap_min_css }}">
+<link rel="stylesheet" href="{{ static_files.offline_css }}">
+</head>
+{# No user data here: the service worker keeps this page and opens it with no connection. #}
+<body>
+<header class="ol-header">
+    <div class="ol-brand"><strong id="biz-name">Sell offline</strong><span id="who" class="ol-muted"></span></div>
+    <div class="ol-status">
+        <span id="net" class="ol-net"></span>
+        <span id="data-age" class="ol-muted"></span>
+        <a id="back" href="/" class="btn btn-sm btn-light">Back to the app</a>
+    </div>
+</header>
+
+<div id="no-data" class="ol-empty" hidden>
+    <h1>This device isn't ready to sell offline</h1>
+    <p>Sign in and open the app once while connected. This device then keeps the products, prices and customers it needs, and gets its own receipt numbers.</p>
+    <p id="no-https" class="text-danger" hidden>Opening this page without a connection needs the site on https. Ask your admin to set up the security certificate.</p>
+    <a href="/accounts/login/?next=/" class="btn btn-primary">Sign in</a>
+</div>
+
+<main id="app" hidden>
+    <nav class="ol-tabs" role="tablist">
+        <button type="button" role="tab" data-tab="sell" id="tab-sell">Sell</button>
+        <button type="button" role="tab" data-tab="payment" id="tab-payment">Customer payment</button>
+        <button type="button" role="tab" data-tab="prices">Prices &amp; stock</button>
+        <button type="button" role="tab" data-tab="waiting">Waiting to send <span id="waiting-count" class="badge bg-warning text-dark"></span></button>
+    </nav>
+    <div id="flash" aria-live="polite"></div>
+
+    <!-- ── Sell ─────────────────────────────────────────────── -->
+    <section data-panel="sell" hidden>
+        <div class="row g-3">
+            <div class="col-lg-8">
+                <div class="ol-card">
+                    <div class="d-flex gap-2 flex-wrap mb-2">
+                        <input type="search" id="find" class="form-control" placeholder="Find a product: name, SKU or barcode" autocomplete="off" aria-label="Find a product">
+                        <select id="store" class="form-select ol-store" aria-label="Store"></select>
+                    </div>
+                    <div id="matches" class="list-group ol-matches"></div>
+                    <div class="table-responsive">
+                        <table class="table align-middle ol-lines">
+                            <thead><tr><th>Item</th><th>Unit</th><th>Qty</th><th>Price</th><th class="text-end">Amount</th><th></th></tr></thead>
+                            <tbody id="lines"><tr class="ol-none"><td colspan="6">Find a product above to add it.</td></tr></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            <div class="col-lg-4">
+                <form id="sell-form" class="ol-card" novalidate>
+                    <label class="form-label" for="customer">Customer</label>
+                    <input type="search" id="customer-find" class="form-control mb-1" placeholder="Find a customer" autocomplete="off" aria-label="Find a customer">
+                    <select id="customer" class="form-select"></select>
+                    <div id="customer-note" class="ol-muted small mt-1"></div>
+
+                    <div class="ol-total"><span>Total</span><strong id="total">0</strong></div>
+                    <label class="form-label" for="method">Paid with</label>
+                    <select id="method" class="form-select mb-2"></select>
+                    <div class="row g-2">
+                        <div class="col-6"><label class="form-label" for="paid">Amount paid</label><input id="paid" type="number" min="0" step="1" class="form-control" inputmode="numeric"></div>
+                        <div class="col-6"><label class="form-label" for="received">Cash received</label><input id="received" type="number" min="0" step="1" class="form-control" inputmode="numeric"></div>
+                    </div>
+                    <div class="ol-summary"><div><span>Change</span><strong id="change">0</strong></div><div><span>On account</span><strong id="balance">0</strong></div></div>
+                    <label class="form-check mt-2" id="override-box" hidden><input type="checkbox" class="form-check-input" id="override"> Allow over the credit limit</label>
+                    <label class="form-label mt-2" for="note">Note</label>
+                    <textarea id="note" class="form-control" rows="2"></textarea>
+                    <div id="sell-error" class="text-danger small mt-2" role="alert"></div>
+                    <button type="submit" class="btn btn-primary w-100 mt-3">Save and print receipt</button>
+                    <button type="button" id="save-only" class="btn btn-outline-secondary w-100 mt-2">Save without printing</button>
+                </form>
+            </div>
+        </div>
+    </section>
+
+    <!-- ── Customer payment ─────────────────────────────────── -->
+    <section data-panel="payment" hidden>
+        <form id="pay-form" class="ol-card ol-narrow" novalidate>
+            <label class="form-label" for="pay-customer-find">Customer</label>
+            <input type="search" id="pay-customer-find" class="form-control mb-1" placeholder="Find a customer" autocomplete="off" aria-label="Find a customer">
+            <select id="pay-customer" class="form-select"></select>
+            <div id="pay-customer-note" class="ol-muted small mt-1"></div>
+            <div class="row g-2 mt-1">
+                <div class="col-6"><label class="form-label" for="pay-amount">Amount</label><input id="pay-amount" type="number" min="1" step="1" class="form-control" inputmode="numeric"></div>
+                <div class="col-6"><label class="form-label" for="pay-method">Paid with</label><select id="pay-method" class="form-select"></select></div>
+            </div>
+            <label class="form-label mt-2" for="pay-reference">Reference</label>
+            <input id="pay-reference" class="form-control" placeholder="e.g. mobile money transaction id">
+            <label class="form-label mt-2" for="pay-note">Note</label>
+            <textarea id="pay-note" class="form-control" rows="2"></textarea>
+            <div id="pay-error" class="text-danger small mt-2" role="alert"></div>
+            <button type="submit" class="btn btn-primary w-100 mt-3">Save payment</button>
+        </form>
+    </section>
+
+    <!-- ── Prices and stock ─────────────────────────────────── -->
+    <section data-panel="prices" hidden>
+        <div class="ol-card">
+            <input type="search" id="price-find" class="form-control mb-2" placeholder="Find a product" aria-label="Find a product">
+            <p class="ol-muted small">Stock as of the time shown at the top, less what this device sold since. Other devices' offline sales are not included.</p>
+            <div class="table-responsive"><table class="table table-sm align-middle">
+                <thead><tr><th>Product</th><th>Prices</th><th class="text-end">In stock</th></tr></thead>
+                <tbody id="price-rows"></tbody>
+            </table></div>
+        </div>
+    </section>
+
+    <!-- ── Waiting to send ──────────────────────────────────── -->
+    <section data-panel="waiting" hidden>
+        <div class="ol-card">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                <p class="mb-0 ol-muted">Saved on this device. They are sent by themselves when the connection is back and the person who recorded them (or a manager) is signed in.</p>
+                <button type="button" id="send-now" class="btn btn-primary">Send now</button>
+            </div>
+            <div id="send-note" class="small mb-2" role="status"></div>
+            <div class="table-responsive"><table class="table align-middle">
+                <thead><tr><th>Time</th><th>What</th><th>By</th><th class="text-end">Amount</th><th>Status</th><th></th></tr></thead>
+                <tbody id="waiting-rows"></tbody>
+            </table></div>
+            <h6 class="mt-3">Sent recently</h6>
+            <div class="table-responsive"><table class="table table-sm align-middle">
+                <tbody id="sent-rows"></tbody>
+            </table></div>
+        </div>
+    </section>
+</main>
+<iframe id="print-frame" title="Receipt" class="ol-print-frame"></iframe>
+<script src="{{ static_files.offline_db_js }}"></script>
+<script src="{{ static_files.offline_app_js }}"></script>
+</body>
+</html>

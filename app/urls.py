@@ -35,6 +35,7 @@ from app.views import stock_level_views
 from app.views import notification_views
 from app.views import restock_views
 from app.views import customer_screen_views
+from app.views import offline_views
 from app.views import sale_flow_views
 from app.views import receipt_views
 from app.views import stock_adjustments
@@ -303,6 +304,13 @@ urlpatterns = [
     path('sales/board/', sale_flow_views.board_view, name='sales_board'),
     path('sales/customer-screens/', customer_screen_views.screens_view, name='customer_screens'),
     path('screen/<str:key>/', customer_screen_views.screen_view, name='customer_screen'),     # public
+    path('offline/', offline_views.offline_page, name='offline_page'),                          # public shell
+    path('sw.js', offline_views.service_worker, name='service_worker'),                         # public
+    path('offline/data/', offline_views.data_view, name='offline_data'),
+    path('offline/device/', offline_views.device_view, name='offline_device'),
+    path('offline/send/sale/', offline_views.send_sale_view, name='offline_send_sale'),
+    path('offline/send/payment/', offline_views.send_payment_view, name='offline_send_payment'),
+    path('offline/issues/', offline_views.issues_view, name='offline_issues'),
     path('stock/reorder/', restock_views.reorder_view, name='restock_reorder'),
     path('stock/request-restock/', restock_views.request_view, name='restock_request'),
     path('stock/restock/snooze/', restock_views.snooze_view, name='restock_snooze'),

@@ -106,7 +106,13 @@ MENU_MODULE_MAP = {
     'sales_dispatch': 18,
     'sales_mark_dispatched': 18,
     'customer_screens': 18,    # managers switch the links on and off (in the view)
-    'sales_board': 4,          # own sales, or the store's for cashiers, dispatchers, managers
+    'sales_board': 4,
+    # Selling offline (app/services/offline.py). offline_page and the service
+    # worker are public shells; the data and sending check Sales or Customer
+    # Management in the view; issues are for managers (in the view)
+    'offline_send_sale': 4,
+    'offline_send_payment': 13,
+    'offline_issues': 4,          # own sales, or the store's for cashiers, dispatchers, managers
     # 'customer_screen' is public: the TV is not signed in, the address is the key
     'sales_return_list': 4,
     'sales_return_create': 4,

@@ -232,6 +232,13 @@ class Sales(models.Model):
     dispatched_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True,
                                       related_name='dispatched_sales', editable=False)
     dispatched_at = models.DateTimeField(null=True, blank=True, editable=False)
+    # Recorded on a device while offline (app/services/offline.py): the
+    # device's own id for it (sending it twice can't make two sales), the
+    # device, and when the customer was actually served
+    offline_id = models.UUIDField(null=True, blank=True, unique=True, editable=False)
+    offline_device = models.ForeignKey('app.OfflineDevice', on_delete=models.SET_NULL, null=True, blank=True,
+                                       related_name='sales', editable=False)
+    offline_recorded_at = models.DateTimeField(null=True, blank=True, editable=False)
     
     class Meta:
         ordering = ['-updated_at', 'created_at']
