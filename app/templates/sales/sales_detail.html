@@ -113,6 +113,12 @@
                                 <h4>Recorded By</h4>
                                 <h6>{{sale.recorded_by}}</h6>
                             </li>
+                            {% if sale.offline_recorded_at %}
+                            <li>
+                                <h4>Recorded offline</h4>
+                                <h6>{{ sale.offline_recorded_at|date:"d M Y H:i" }}{% if sale.offline_device %} on device {{ sale.offline_device.code }}{% endif %}</h6>
+                            </li>
+                            {% endif %}
                             <li>
                                 <h4>Status</h4>
                                 <h6>

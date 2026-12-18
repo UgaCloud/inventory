@@ -1,0 +1,47 @@
+{% extends 'basic/base.html' %}
+{% load humanize %}
+
+{% block content %}
+<div class="page-header">
+    <div class="add-item d-flex">
+        <div class="page-title">
+            <h4 class="fw-bold">Offline Sales to Check</h4>
+            <h6>Sales and payments recorded without internet that did not fit the records when they arrived. They are already in the books; check each one and mark it checked.</h6>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-body p-0"><div class="table-responsive">
+        <table class="table mb-0 align-middle">
+            <thead class="thead-light"><tr><th>Arrived</th><th>Store</th><th>What</th><th>Problem</th><th></th></tr></thead>
+            <tbody>
+            {% for issue in issues %}
+                <tr>
+                    <td class="text-nowrap">{{ issue.created_at|date:"d M H:i" }}</td>
+                    <td>{{ issue.store.name }}</td>
+                    <td class="text-nowrap">{% if issue.sale %}<a href="{% url 'sales_detail' issue.sale.pk %}">Sale {{ issue.sale.receipt_no }}</a>{% elif issue.payment %}<a href="{% url 'customer_detail' issue.payment.customer_id %}">Payment, {{ issue.payment.customer.name }}</a>{% endif %}</td>
+                    <td><span class="badge bg-warning text-dark mb-1">{{ issue.get_kind_display }}</span><div>{{ issue.message }}</div></td>
+                    <td><form method="post">{% csrf_token %}<input type="hidden" name="issue" value="{{ issue.pk }}"><button type="submit" class="btn btn-sm btn-outline-success text-nowrap">Mark checked</button></form></td>
+                </tr>
+            {% empty %}
+                <tr><td colspan="5" class="text-center text-muted py-4">Nothing to check.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div></div>
+</div>
+
+{% if checked %}
+<div class="card mt-3">
+    <div class="card-header"><h5 class="card-title mb-0">Checked recently</h5></div>
+    <div class="card-body p-0"><div class="table-responsive"><table class="table mb-0">
+        <tbody>
+        {% for issue in checked %}
+            <tr><td class="text-nowrap">{{ issue.resolved_at|date:"d M H:i" }}</td><td>{% if issue.sale %}Sale {{ issue.sale.receipt_no }}{% elif issue.payment %}Payment, {{ issue.payment.customer.name }}{% endif %}</td><td>{{ issue.get_kind_display }}</td><td>{{ issue.resolved_by.get_full_name|default:issue.resolved_by.username }}</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div></div>
+</div>
+{% endif %}
+{% endblock %}

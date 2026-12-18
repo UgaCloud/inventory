@@ -1,0 +1,29 @@
+/* The offline page (offline/app.html) */
+body { background: #f4f6f8; color: #212b36; font-size: 15px; }
+.ol-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; padding: .75rem 1.25rem; background: #fff; border-bottom: 1px solid #e6eaed; position: sticky; top: 0; z-index: 10; }
+.ol-brand strong { font-size: 1.1rem; }
+.ol-status { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+.ol-muted { color: #6c757d; }
+.ol-net { font-weight: 700; padding: .2rem .65rem; border-radius: 999px; font-size: .85rem; }
+.ol-net.is-online { background: #d1f2df; color: #146c43; }
+.ol-net.is-offline { background: #f8d7da; color: #842029; }
+main { max-width: 1280px; margin: 0 auto; padding: 1rem 1.25rem 3rem; }
+.ol-tabs { display: flex; gap: .25rem; flex-wrap: wrap; margin-bottom: 1rem; border-bottom: 1px solid #dee2e6; }
+.ol-tabs button { border: 0; background: none; padding: .6rem 1rem; font-weight: 600; color: #6c757d; border-bottom: 3px solid transparent; }
+.ol-tabs button[aria-selected="true"] { color: #212b36; border-bottom-color: #fe9f43; }
+.ol-tabs button:focus-visible { outline: 2px solid #fe9f43; outline-offset: 2px; }
+.ol-card { background: #fff; border: 1px solid #e6eaed; border-radius: 12px; padding: 1rem; }
+.ol-narrow { max-width: 520px; }
+.ol-store { max-width: 220px; }
+.ol-matches { max-height: 320px; overflow: auto; margin-bottom: .75rem; }
+.ol-lines .ol-qty { width: 5.5rem; }
+.ol-lines .ol-price { width: 7.5rem; }
+.ol-none td { color: #6c757d; text-align: center; padding: 2rem 0; }
+.ol-total { display: flex; justify-content: space-between; align-items: baseline; border-top: 2px solid #212b36; margin: 1rem 0 .75rem; padding-top: .6rem; }
+.ol-total strong { font-size: 1.6rem; }
+.ol-summary { background: #f6f7f9; border-radius: 10px; padding: .5rem .8rem; margin-top: .6rem; }
+.ol-summary div { display: flex; justify-content: space-between; }
+.ol-empty { max-width: 560px; margin: 4rem auto; padding: 2rem; background: #fff; border-radius: 12px; border: 1px solid #e6eaed; text-align: center; }
+.ol-empty h1 { font-size: 1.3rem; }
+.ol-print-frame { position: absolute; width: 0; height: 0; border: 0; left: -9999px; }
+#flash .alert { margin-bottom: .75rem; }
